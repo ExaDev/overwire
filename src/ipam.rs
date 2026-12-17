@@ -1,0 +1,122 @@
+//! Self-certifying IPv6 ULA IPAM (`1:1 peer_underlay_ula/128`), `wg_vip`,
+//! NAT46/NAT64 (`100.64.0.0/10`, `64:ff9b::/96`), and MTU invariants.
+
+use fabric_schema::identity::{
+    EntityId, FabricId, HostId, derive_nat64_cgnat_v4, derive_underlay_ula, derive_wg_vip,
+    ipv4_to_nat64_v6,
+};
+use fabric_traits::{FabricError, FabricResult};
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+pub const MIN_WG_MTU: u16 = 1320;
+pub const MIN_INNER_MTU: u16 = 1280;
+
+/// Strict 1:1 WireGuard interface peer binding (`AllowedIPs = peer_underlay_ula/128`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WgUnderlayPeer {
+    pub wg_iface: String,
+    pub host_id: HostId,
+    pub underlay_id: String,
+    pub peer_underlay_ula: Ipv6Addr,
+    pub prefix_len: u8,
+    pub wg_mtu: u16,
+    pub inner_mtu: u16,
+}
+
+#[derive(Debug, Default)]
+pub struct UlaIpam {
+    /// Active 1:1 underlay bindings keyed by `(host_id, underlay_id)`.
+    underlays: BTreeMap<(HostId, String), WgUnderlayPeer>,
+    /// Tracks assigned IPs per interface to fail cleanly on duplicate address (`-EEXIST`).
+    assigned_per_iface: BTreeMap<String, Vec<Ipv6Addr>>,
+    /// Maps remote `underlay_ula/128` -> `wg_vip` for outer-to-inner eBPF checks.
+    ula_to_vip: BTreeMap<Ipv6Addr, Ipv6Addr>,
+}
+
+impl UlaIpam {
+    pub fn validate_mtus(wg_mtu: u16, inner_mtu: u16) -> FabricResult<()> {
+        if wg_mtu < MIN_WG_MTU {
+            return Err(FabricError::InvalidState(format!(
+                "wg_mtu {wg_mtu} below required minimum {MIN_WG_MTU}"
+            )));
+        }
+        if inner_mtu < MIN_INNER_MTU || inner_mtu > wg_mtu.saturating_sub(40) {
+            return Err(FabricError::InvalidState(format!(
+                "invalid inner_mtu {inner_mtu} for wg_mtu {wg_mtu}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn bind_underlay_peer(
+        &mut self,
+        fabric_id: FabricId,
+        host_id: HostId,
+        underlay_id: &str,
+        wg_iface: &str,
+        wg_mtu: u16,
+        inner_mtu: u16,
+    ) -> FabricResult<WgUnderlayPeer> {
+        Self::validate_mtus(wg_mtu, inner_mtu)?;
+        if !wg_iface.starts_with("wg-") {
+            return Err(FabricError::InvalidState(format!(
+                "WireGuard underlay interface '{wg_iface}' must carry 'wg-*' prefix"
+            )));
+        }
+        let ula = derive_underlay_ula(fabric_id, &host_id, underlay_id);
+        let iface_addrs = self
+            .assigned_per_iface
+            .entry(wg_iface.to_string())
+            .or_default();
+        if iface_addrs.contains(&ula)
+            && !self
+                .underlays
+                .contains_key(&(host_id, underlay_id.to_string()))
+        {
+            return Err(FabricError::AlreadyExists(format!(
+                "underlay ULA {ula} collision (-EEXIST) on {wg_iface}"
+            )));
+        }
+        if !iface_addrs.contains(&ula) {
+            iface_addrs.push(ula);
+        }
+
+        let peer = WgUnderlayPeer {
+            wg_iface: wg_iface.to_string(),
+            host_id,
+            underlay_id: underlay_id.to_string(),
+            peer_underlay_ula: ula,
+            prefix_len: 128,
+            wg_mtu,
+            inner_mtu,
+        };
+        self.underlays
+            .insert((host_id, underlay_id.to_string()), peer.clone());
+        Ok(peer)
+    }
+
+    pub fn associate_vip(&mut self, underlay_ula: Ipv6Addr, wg_vip: Ipv6Addr) {
+        self.ula_to_vip.insert(underlay_ula, wg_vip);
+    }
+
+    pub fn bound_vip_for_ula(&self, underlay_ula: &Ipv6Addr) -> Option<Ipv6Addr> {
+        self.ula_to_vip.get(underlay_ula).copied()
+    }
+
+    pub fn get_underlay(&self, host_id: HostId, underlay_id: &str) -> Option<&WgUnderlayPeer> {
+        self.underlays.get(&(host_id, underlay_id.to_string()))
+    }
+
+    pub fn translate_nat46_v6_to_cgnat_v4(wg_vip: Ipv6Addr) -> Ipv4Addr {
+        derive_nat64_cgnat_v4(wg_vip)
+    }
+
+    pub fn translate_v4_to_nat64_v6(v4: Ipv4Addr) -> Ipv6Addr {
+        ipv4_to_nat64_v6(v4)
+    }
+
+    pub fn compute_vip(fabric_id: FabricId, entity_id: EntityId) -> Ipv6Addr {
+        derive_wg_vip(fabric_id, &entity_id)
+    }
+}

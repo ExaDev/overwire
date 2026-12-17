@@ -1,0 +1,197 @@
+//! `ip6tnl external` encapsulation policy, `bpf_skb_get_tunnel_key()` outer->inner
+//! admission (`VIP-Moved` hairpin & `PeeringGrant` anti-spoof), and `MPTCP_PM_TYPE_USERSPACE`.
+
+use crate::ipam::UlaIpam;
+use ed25519_dalek::VerifyingKey;
+use fabric_schema::cose::{CoseSignEnvelope, PeeringGrant};
+use fabric_schema::identity::{FabricId, HostId};
+use fabric_traits::{FabricError, FabricResult};
+use std::collections::BTreeMap;
+use std::net::Ipv6Addr;
+
+/// IPv6 next-header value for IPv6-in-IPv6 (`ip6tnl`, proto 41).
+pub const IPPROTO_IPV6_ENCAP: u8 = 41;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ip6TnlExternalConfig {
+    pub iface_name: String,
+    pub encaplimit_none: bool,
+    pub wg_mtu: u16,
+    pub inner_mtu: u16,
+}
+
+impl Ip6TnlExternalConfig {
+    pub fn validate(&self) -> FabricResult<()> {
+        if !self.encaplimit_none {
+            return Err(FabricError::InvalidState(
+                "ip6tnl external requires encaplimit none".into(),
+            ));
+        }
+        UlaIpam::validate_mtus(self.wg_mtu, self.inner_mtu)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TunnelAdmitVerdict {
+    DirectSrcMatch,
+    HairpinVipMoved(Ipv6Addr),
+    PeeringGrantAccepted(FabricId),
+}
+
+/// Evaluates `ip6tnl` outer->inner admission simulating `bpf_skb_get_tunnel_key()` + `VIP-Moved` + `PeeringGrant`.
+#[derive(Debug, Default)]
+pub struct TunnelPolicyTable {
+    local_fabric_id: Option<FabricId>,
+    /// Departing entity hairpin redirects (`old_wg_vip -> dst_wg_vip`).
+    vip_moved: BTreeMap<Ipv6Addr, Ipv6Addr>,
+    /// Cached validated cross-fabric bilateral `PeeringGrant`s.
+    peering_grants: Vec<PeeringGrant>,
+}
+
+impl TunnelPolicyTable {
+    pub fn set_local_fabric(&mut self, fabric_id: FabricId) {
+        self.local_fabric_id = Some(fabric_id);
+    }
+
+    pub fn record_vip_moved(&mut self, departed_vip: Ipv6Addr, dst_wg_vip: Ipv6Addr) {
+        self.vip_moved.insert(departed_vip, dst_wg_vip);
+    }
+
+    /// Admit and install a bilateral `COSE_Sign` `PeeringGrant`, enforcing `peering_hop = 0`
+    /// and rejecting same-`fabric_id` spoofing attacks!
+    pub fn install_peering_grant(
+        &mut self,
+        env: &CoseSignEnvelope,
+        keys: &BTreeMap<HostId, VerifyingKey>,
+        required_signers: &[HostId],
+        now_ms: u64,
+    ) -> FabricResult<PeeringGrant> {
+        env.verify_ed25519_all(keys, required_signers, b"fabric-peering")
+            .map_err(|e| FabricError::Denied(format!("COSE_Sign PeeringGrant rejected: {e}")))?;
+        let grant: PeeringGrant = minicbor::decode(&env.payload)
+            .map_err(|e| FabricError::Denied(format!("decode PeeringGrant: {e}")))?;
+        grant.validate(now_ms)?;
+
+        if grant.issuer_fabric_id == grant.peer_fabric_id {
+            return Err(FabricError::Denied(
+                "PeeringGrant same-fabric_id spoof rejected".into(),
+            ));
+        }
+        if let Some(local) = self.local_fabric_id {
+            if grant.issuer_fabric_id != local && grant.peer_fabric_id != local {
+                return Err(FabricError::Denied(
+                    "PeeringGrant does not name local fabric_id (no transitive merge)".into(),
+                ));
+            }
+        }
+        self.peering_grants.push(grant.clone());
+        Ok(grant)
+    }
+
+    /// Enforce `ip6tnl external` packet admission:
+    /// 1. Drop proto-41 arriving from non-`wg-*` interfaces.
+    /// 2. Match `bound_vip(outer_src_ula) == inner_src_wg_vip`, or
+    /// 3. Match `VIP-Moved(dst_wg_vip)` hairpin, or
+    /// 4. Match a valid bilateral `PeeringGrant`.
+    pub fn evaluate_ingress(
+        &self,
+        ipam: &UlaIpam,
+        ingress_iface: &str,
+        ip_proto: u8,
+        outer_src_ula: Ipv6Addr,
+        inner_src_wg_vip: Ipv6Addr,
+        now_ms: u64,
+    ) -> FabricResult<TunnelAdmitVerdict> {
+        if ip_proto == IPPROTO_IPV6_ENCAP && !ingress_iface.starts_with("wg-") {
+            return Err(FabricError::Denied(format!(
+                "dropped raw proto-41 packet off non-wg interface '{ingress_iface}'"
+            )));
+        }
+
+        if ipam.bound_vip_for_ula(&outer_src_ula) == Some(inner_src_wg_vip) {
+            return Ok(TunnelAdmitVerdict::DirectSrcMatch);
+        }
+
+        if let Some(&dst_vip) = self.vip_moved.get(&inner_src_wg_vip) {
+            return Ok(TunnelAdmitVerdict::HairpinVipMoved(dst_vip));
+        }
+
+        for grant in &self.peering_grants {
+            if now_ms < grant.expires_at_ms
+                && grant.peering_hop == 0
+                && grant.bilateral_wg_vip == inner_src_wg_vip.octets()
+            {
+                return Ok(TunnelAdmitVerdict::PeeringGrantAccepted(grant.peer_fabric_id));
+            }
+        }
+
+        Err(FabricError::Denied(format!(
+            "unauthenticated inner_src_wg_vip {inner_src_wg_vip} from outer {outer_src_ula}"
+        )))
+    }
+}
+
+/// Userspace MPTCP path manager (`MPTCP_PM_TYPE_USERSPACE`) avoiding `-EEXIST` collisions
+/// and supporting `0 ms` graceful drain on physical underlay loss (e.g. Thunderbolt cable pull).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MptcpSubflowPath {
+    pub addr_id: u8,
+    pub underlay_id: String,
+    pub local_ula: Ipv6Addr,
+    pub active: bool,
+    pub backup: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct MptcpPathManager {
+    subflows: BTreeMap<String, MptcpSubflowPath>,
+    next_id: u8,
+}
+
+impl MptcpPathManager {
+    /// Register an underlay path (`ADD_ADDR`) assigning a unique non-colliding `addr_id`.
+    pub fn add_addr(&mut self, underlay_id: &str, local_ula: Ipv6Addr, backup: bool) -> FabricResult<u8> {
+        if let Some(existing) = self.subflows.get(underlay_id) {
+            return Ok(existing.addr_id);
+        }
+        if self
+            .subflows
+            .values()
+            .any(|s| s.local_ula == local_ula && s.active)
+        {
+            return Err(FabricError::AlreadyExists(format!(
+                "duplicate active MPTCP local ULA {local_ula} (-EEXIST prevented)"
+            )));
+        }
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let id = self.next_id;
+        self.subflows.insert(
+            underlay_id.to_string(),
+            MptcpSubflowPath {
+                addr_id: id,
+                underlay_id: underlay_id.to_string(),
+                local_ula,
+                active: true,
+                backup,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Execute `0 ms` failover when an underlay disappears (e.g. Thunderbolt unplug),
+    /// returning remaining active subflow IDs without terminating the TCP/MPTCP connection.
+    pub fn pull_underlay_0ms_drain(&mut self, lost_underlay_id: &str) -> Vec<u8> {
+        if let Some(sub) = self.subflows.get_mut(lost_underlay_id) {
+            sub.active = false;
+        }
+        let mut promoted = Vec::new();
+        for sub in self.subflows.values_mut() {
+            if sub.active {
+                sub.backup = false;
+                promoted.push(sub.addr_id);
+            }
+        }
+        promoted
+    }
+}
