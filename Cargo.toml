@@ -7,8 +7,8 @@ repository = "https://github.com/ExaDev/overwire"
 description = "Mesh L3 WireGuard & ip6tnl Tunnel Controller for Fabric"
 
 [dependencies]
-fabric-schema = { git = "https://github.com/ExaDev/fabric.git", tag = "m1-verified" }
-fabric-traits = { git = "https://github.com/ExaDev/fabric.git", tag = "m1-verified" }
+fabric-schema = { git = "https://github.com/ExaDev/fabric.git", rev = "af1390d652f4fe101681308ce40a299c37f44ad9" }
+fabric-traits = { git = "https://github.com/ExaDev/fabric.git", rev = "af1390d652f4fe101681308ce40a299c37f44ad9" }
 async-trait = "0.1"
 blake3 = "1.5"
 ed25519-dalek = "2"
