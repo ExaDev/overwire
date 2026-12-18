@@ -7,17 +7,19 @@ repository = "https://github.com/ExaDev/overwire"
 description = "Mesh L3 WireGuard & ip6tnl Tunnel Controller for Fabric"
 
 [dependencies]
-fabric-schema = { git = "https://github.com/ExaDev/fabric.git", rev = "af1390d652f4fe101681308ce40a299c37f44ad9" }
-fabric-traits = { git = "https://github.com/ExaDev/fabric.git", rev = "af1390d652f4fe101681308ce40a299c37f44ad9" }
+fabric-schema = { git = "https://github.com/ExaDev/fabric.git", rev = "e88d8d3c9f95805e465064389b3cbc48cc26a348" }
+fabric-traits = { git = "https://github.com/ExaDev/fabric.git", rev = "e88d8d3c9f95805e465064389b3cbc48cc26a348" }
 async-trait = "0.1"
 blake3 = "1.5"
+curve25519-dalek = "4"
 ed25519-dalek = "2"
 minicbor = { version = "=2.3.1", default-features = false, features = ["alloc", "derive"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "net", "time", "io-util", "process"] }
 
-[dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net"] }
 
 [lints.rust]
 unsafe_code = "forbid"

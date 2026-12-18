@@ -6,7 +6,9 @@
 //! Instrumentation adheres strictly to the OpenTelemetry API boundary.
 
 pub mod dns_qos;
+pub mod dns_server;
 pub mod ipam;
+pub mod linux_netlink;
 pub mod psk;
 pub mod tunnel;
 
