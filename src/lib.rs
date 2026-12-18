@@ -9,6 +9,7 @@ pub mod dns_qos;
 pub mod dns_server;
 pub mod ipam;
 pub mod linux_netlink;
+pub mod macos_utun;
 pub mod psk;
 pub mod tunnel;
 
