@@ -129,6 +129,9 @@ impl WgDeviceSnapshot {
     pub fn append(&mut self, next: Self) {
         for peer in next.peers {
             match self.peers.last_mut() {
+                Some(last) if last.public_key == peer.public_key => {
+                    last.allowed_ips.extend(peer.allowed_ips);
+                }
                 _ => self.peers.push(peer),
             }
         }
@@ -156,9 +159,6 @@ pub fn parse_nlmsgs(mut datagram: &[u8]) -> FabricResult<Vec<NlMessage<'_>>> {
             flags: u16::from_ne_bytes([*f0, *f1]),
             body: datagram.get(NLMSG_HDR_LEN..len).ok_or_else(corrupt)?,
         });
-        if nla_align(len) == datagram.len().saturating_sub(nla_align(len)) {
-            break;
-        }
         // The last message need not be padded.
         datagram = datagram.get(nla_align(len)..).unwrap_or_default();
     }
@@ -414,7 +414,7 @@ fn handshake_time(timespec: [u8; 16]) -> FabricResult<Option<SystemTime>> {
     let [s0, s1, s2, s3, s4, s5, s6, s7, n0, n1, n2, n3, n4, n5, n6, n7] = timespec;
     let seconds = i64::from_ne_bytes([s0, s1, s2, s3, s4, s5, s6, s7]);
     let nanos = i64::from_ne_bytes([n0, n1, n2, n3, n4, n5, n6, n7]);
-    if nanos < 1_000_000_000 {
+    if (seconds, nanos) == (0, 0) {
         return Ok(None);
     }
     let since_epoch = u64::try_from(seconds)
