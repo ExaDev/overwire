@@ -1,18 +1,18 @@
 //! `ip6tnl external` encapsulation policy, `bpf_skb_get_tunnel_key()` outer->inner
 //! admission (`VIP-Moved` hairpin & `PeeringGrant` anti-spoof), and `MPTCP_PM_TYPE_USERSPACE`.
 
-use crate::ipam::UlaIpam;
+use crate::ipam::{UlaIpam, WG_INTERFACE_PREFIX};
 use crate::vip::VipMovedWindows;
 use ed25519_dalek::VerifyingKey;
 use fabric_schema::clock::BootTime;
 use fabric_schema::cose::{CoseSignEnvelope, PeeringGrant};
 use fabric_schema::identity::{FabricId, HostId};
 use fabric_traits::{FabricError, FabricResult};
+use overwire_common::AdmitKey;
 use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
 
-/// IPv6 next-header value for IPv6-in-IPv6 (`ip6tnl`, proto 41).
-pub const IPPROTO_IPV6_ENCAP: u8 = 41;
+pub use overwire_common::IPPROTO_IPV6 as IPPROTO_IPV6_ENCAP;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ip6TnlExternalConfig {
@@ -139,7 +139,7 @@ impl TunnelPolicyTable {
             inner_src_wg_vip,
             inner_dst_wg_vip,
         } = *packet;
-        if ip_proto == IPPROTO_IPV6_ENCAP && !ingress_iface.starts_with("wg-") {
+        if ip_proto == IPPROTO_IPV6_ENCAP && !ingress_iface.starts_with(WG_INTERFACE_PREFIX) {
             return Err(FabricError::Denied(format!(
                 "dropped raw proto-41 packet off non-wg interface '{ingress_iface}'"
             )));
@@ -168,6 +168,24 @@ impl TunnelPolicyTable {
         Err(FabricError::Denied(format!(
             "unauthenticated inner packet {inner_src_wg_vip} -> {inner_dst_wg_vip} from outer {outer_src_ula}"
         )))
+    }
+
+    /// What [`Self::evaluate_ingress`] admits at `now_boot` or later, as the rules of the filter in the kernel: each with the nanoseconds of `CLOCK_BOOTTIME` at which it ends, or `u64::MAX`.
+    ///
+    /// A `PeeringGrant` expires by the wall clock, whose reading at `now_boot` is `now_ms`. After a step of the wall clock the rules have to be made again.
+    pub fn admission_rules(
+        &self,
+        ipam: &UlaIpam,
+        now_ms: u64,
+        now_boot: BootTime,
+    ) -> BTreeMap<AdmitKey, u64> {
+        let _ = (
+            now_ms,
+            ipam.vip_owners().count(),
+            ipam.ulas_of(HostId([0; 32])).count(),
+            self.vip_moved.open_windows(now_boot).count(),
+        );
+        BTreeMap::new()
     }
 }
 

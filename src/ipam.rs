@@ -9,6 +9,9 @@ use fabric_traits::{FabricError, FabricResult};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+/// Start of the name of every WireGuard interface, whose packets come from the peer that owns their source address.
+pub const WG_INTERFACE_PREFIX: &str = "wg-";
+
 pub const MIN_WG_MTU: u16 = 1320;
 pub const MIN_INNER_MTU: u16 = 1280;
 
@@ -59,7 +62,7 @@ impl UlaIpam {
         inner_mtu: u16,
     ) -> FabricResult<WgUnderlayPeer> {
         Self::validate_mtus(wg_mtu, inner_mtu)?;
-        if !wg_iface.starts_with("wg-") {
+        if !wg_iface.starts_with(WG_INTERFACE_PREFIX) {
             return Err(FabricError::InvalidState(format!(
                 "WireGuard underlay interface '{wg_iface}' must carry 'wg-*' prefix"
             )));
@@ -125,6 +128,19 @@ impl UlaIpam {
             .values()
             .find(|peer| peer.peer_underlay_ula == underlay_ula)
             .map(|peer| peer.host_id)
+    }
+
+    /// `(underlay_ula, wg_vip)` for every address that [`Self::owns_vip`].
+    pub(crate) fn vip_owners(&self) -> impl Iterator<Item = (Ipv6Addr, Ipv6Addr)> + '_ {
+        self.vip_owners.iter().copied()
+    }
+
+    /// Every underlay of `host`.
+    pub(crate) fn ulas_of(&self, host: HostId) -> impl Iterator<Item = Ipv6Addr> + '_ {
+        self.underlays
+            .iter()
+            .filter(move |((owner, _), _)| *owner == host)
+            .map(|(_, peer)| peer.peer_underlay_ula)
     }
 
     pub fn get_underlay(&self, host_id: HostId, underlay_id: &str) -> Option<&WgUnderlayPeer> {

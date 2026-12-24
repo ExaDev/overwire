@@ -1,0 +1,14 @@
+[package]
+name = "overwire-common"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/ExaDev/overwire"
+description = "Packet decisions and map layouts shared by the overwire eBPF programs and the userspace loader"
+
+[features]
+# On Linux: implements `aya::Pod` for the map key so that userspace can write it.
+user = ["dep:aya"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aya = { version = "0.16", optional = true, default-features = false }

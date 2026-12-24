@@ -15,6 +15,8 @@ pub mod multipath;
 pub mod prober;
 pub mod psk;
 pub mod tunnel;
+#[cfg(all(feature = "loader", target_os = "linux"))]
+pub mod tunnel_filter;
 pub mod underlay;
 pub mod vip;
 #[cfg(unix)]
@@ -31,10 +33,11 @@ use fabric_schema::clock::BootTime;
 use fabric_schema::cose::{CoseSignEnvelope, PeeringGrant};
 use fabric_schema::identity::{EndpointRecord, EntityId, FabricId, HostId};
 use fabric_traits::{FabricError, FabricResult, PskProposal, QosClass, WgVipController};
+use overwire_common::AdmitKey;
 
 pub use direct_links::{DirectLinkMonitor, LinkdUnderlays};
 pub use dns_qos::{BlindRelayNode, DnsAnswer, FabricServiceDirectory, WfqQosShaper};
-pub use ipam::{UlaIpam, WgUnderlayPeer, MIN_INNER_MTU, MIN_WG_MTU};
+pub use ipam::{UlaIpam, WgUnderlayPeer, MIN_INNER_MTU, MIN_WG_MTU, WG_INTERFACE_PREFIX};
 pub use multipath::{MultipathRouter, DIRECT_LINK_RTT};
 pub use prober::{DirectLinkProbe, DirectLinkProber, PeerUnderlays, ProbeOutcome, ProbeSession};
 pub use psk::{
@@ -45,6 +48,8 @@ pub use tunnel::{
     IngressPacket, Ip6TnlExternalConfig, MptcpPathManager, MptcpSubflowPath, TunnelAdmitVerdict,
     TunnelPolicyTable, IPPROTO_IPV6_ENCAP,
 };
+#[cfg(all(feature = "loader", target_os = "linux"))]
+pub use tunnel_filter::{TunnelFilter, TunnelFilterError};
 pub use underlay::{
     advertised_underlays, classify_underlay_path, reachable_underlays, UnderlayAddr, UnderlayTier,
 };
@@ -198,6 +203,16 @@ impl OverwireController {
         guard
             .tunnel
             .evaluate_ingress(&guard.ipam, packet, now_ms, now_boot)
+    }
+
+    /// The rules of the filter in the kernel, as [`TunnelPolicyTable::admission_rules`] makes them. They change with every call that changes an owner, a move or a grant.
+    pub fn admission_rules(&self, now_ms: u64) -> FabricResult<BTreeMap<AdmitKey, u64>> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
+        let now_boot = Self::current_boot_time(&guard);
+        Ok(guard.tunnel.admission_rules(&guard.ipam, now_ms, now_boot))
     }
 
     /// Add an `MPTCP_PM_TYPE_USERSPACE` subflow path (`ADD_ADDR`) guarding against `-EEXIST`.

@@ -45,6 +45,17 @@ impl VipMovedWindows {
         self.open.insert((wg_vip, from), Window { to, until });
     }
 
+    /// `(wg_vip, from, until)` for every window that is open.
+    pub(crate) fn open_windows(
+        &self,
+        now: BootTime,
+    ) -> impl Iterator<Item = (Ipv6Addr, HostId, BootTime)> + '_ {
+        self.open
+            .iter()
+            .filter(move |(_, window)| now < window.until)
+            .map(|((wg_vip, from), window)| (*wg_vip, *from, window.until))
+    }
+
     /// The new owner of `wg_vip` while `from` may still forward packets for it.
     pub fn new_owner(&self, wg_vip: Ipv6Addr, from: HostId, now: BootTime) -> Option<HostId> {
         self.open
