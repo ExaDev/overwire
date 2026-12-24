@@ -2,6 +2,7 @@
 //! What every `RouteTableSync` has to do, checked on the table of a host, on the one of the control plane behind it, and on broken ones that each check has to catch.
 
 use std::collections::BTreeMap;
+use std::slice::from_ref;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -532,14 +533,14 @@ async fn hosts_without_a_quorum_route_and_agree_once_they_meet() -> FabricResult
         );
         let alone = send(table, SESSION, vec![listener(*member, &address)]).await?;
         assert_eq!(members(&alone), (vec![*member], vec![*member]));
-        assert_eq!(endpoints(table, *member).await?, [address.clone()]);
+        assert_eq!(endpoints(table, *member).await?, from_ref(&address));
     }
     let [(_, a), (_, b)] = &tables;
     let from_a = a.replicate_listeners(update(SESSION, vec![])).await?;
     let joined = b.replicate_listeners(from_a).await?;
     a.replicate_listeners(joined).await?;
     for (_, table) in &tables {
-        assert_eq!(endpoints(table, 1).await?, [address.clone()]);
+        assert_eq!(endpoints(table, 1).await?, from_ref(&address));
         assert_eq!(endpoints(table, 2).await?, []);
     }
     Ok(())
