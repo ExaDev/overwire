@@ -10,8 +10,10 @@ pub mod dns_server;
 pub mod ipam;
 pub mod linux_netlink;
 pub mod macos_utun;
+pub mod multipath;
 pub mod psk;
 pub mod tunnel;
+pub mod underlay;
 #[cfg(unix)]
 pub mod vz_bridge;
 
@@ -28,6 +30,7 @@ use fabric_traits::{FabricError, FabricResult, PskProposal, QosClass, WgVipContr
 
 pub use dns_qos::{BlindRelayNode, DnsAnswer, FabricServiceDirectory, WfqQosShaper};
 pub use ipam::{UlaIpam, WgUnderlayPeer, MIN_INNER_MTU, MIN_WG_MTU};
+pub use multipath::{MultipathRouter, DIRECT_LINK_RTT};
 pub use psk::{
     PskCoordinator, PskSessionState, PskWatchdogAction, PSK_RETRY_INTERVAL_MS,
     PSK_WATCHDOG_TIMEOUT_MS,
@@ -35,6 +38,9 @@ pub use psk::{
 pub use tunnel::{
     Ip6TnlExternalConfig, MptcpPathManager, MptcpSubflowPath, TunnelAdmitVerdict,
     TunnelPolicyTable, IPPROTO_IPV6_ENCAP,
+};
+pub use underlay::{
+    advertised_underlays, classify_underlay_path, reachable_underlays, UnderlayAddr, UnderlayTier,
 };
 
 /// Crate contract revision aligned with Milestone M2 (`Spike S5` complete).
