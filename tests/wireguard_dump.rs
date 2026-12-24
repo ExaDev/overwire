@@ -6,10 +6,10 @@ use std::time::{Duration, SystemTime};
 
 use fabric_traits::FabricResult;
 use overwire::linux_netlink::{
-    nla_align, parse_nlmsgs, parse_wg_get_device_reply, push_nla, push_nla_nested, wrap_nlmsg,
-    WgPeerSnapshot, AF_INET6_U16, NLM_F_MULTI, WGALLOWEDIP_A_CIDR_MASK, WGALLOWEDIP_A_FAMILY,
-    WGALLOWEDIP_A_IPADDR, WGDEVICE_A_PEERS, WGPEER_A_ALLOWEDIPS, WGPEER_A_LAST_HANDSHAKE_TIME,
-    WGPEER_A_PUBLIC_KEY, WGPEER_A_RX_BYTES, WGPEER_A_TX_BYTES, WG_CMD_GET_DEVICE, WG_GENL_VERSION,
+    parse_nlmsgs, parse_wg_get_device_reply, push_nla, push_nla_nested, wrap_nlmsg, WgPeerSnapshot,
+    AF_INET6_U16, NLM_F_MULTI, WGALLOWEDIP_A_CIDR_MASK, WGALLOWEDIP_A_FAMILY, WGALLOWEDIP_A_IPADDR,
+    WGDEVICE_A_PEERS, WGPEER_A_ALLOWEDIPS, WGPEER_A_LAST_HANDSHAKE_TIME, WGPEER_A_PUBLIC_KEY,
+    WGPEER_A_RX_BYTES, WGPEER_A_TX_BYTES, WG_CMD_GET_DEVICE, WG_GENL_VERSION,
 };
 
 /// A message with one peer. Without a `handshake` it is the rest of a peer that did not fit into the message before.
@@ -88,18 +88,17 @@ fn a_dump_over_several_messages_is_one_device() -> FabricResult<()> {
 fn every_message_of_a_datagram_is_read() -> FabricResult<()> {
     let messages: [(u16, &[u8]); 4] = [(20, b"same"), (21, b"size"), (22, b"other"), (23, b"x")];
     let mut datagram = Vec::new();
-    let mut end = 0;
-    for (msg_type, body) in messages {
-        end = nla_align(datagram.len()) + 16 + body.len();
+    for (index, (msg_type, body)) in messages.into_iter().enumerate() {
+        let end = datagram.len() + 16 + body.len();
         datagram.extend(wrap_nlmsg(msg_type, NLM_F_MULTI, 1, 0, body));
-    }
-    // The last message comes with and without its padding.
-    for datagram in [&datagram[..], &datagram[..end]] {
-        let read: Vec<_> = parse_nlmsgs(datagram)?
-            .iter()
-            .map(|message| (message.msg_type, message.body))
-            .collect();
-        assert_eq!(read, messages);
+        // The last message comes with and without its padding.
+        for datagram in [&datagram[..], &datagram[..end]] {
+            let read: Vec<_> = parse_nlmsgs(datagram)?
+                .iter()
+                .map(|message| (message.msg_type, message.body))
+                .collect();
+            assert_eq!(read, messages[..=index]);
+        }
     }
     for len in [0u32, 15, 21] {
         let mut corrupt = wrap_nlmsg(20, 0, 1, 0, b"same");
