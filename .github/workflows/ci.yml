@@ -32,7 +32,7 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       # A formatting or lint failure does not hide what the tests say.
       - if: ${{ !cancelled() }}
-        run: cargo test
+        run: cargo test --no-fail-fast
 
   # Real WireGuard, ip6tnl and qdisc devices of the runner's own kernel, in network namespaces that the test removes.
   netns:
