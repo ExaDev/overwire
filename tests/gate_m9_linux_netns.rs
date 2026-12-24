@@ -70,7 +70,7 @@ fn m9_netlink_wire_codec_and_wireguard_genl_roundtrip() {
             peers: vec![WgPeerGenlConfig {
                 public_key: pub_b,
                 preshared_key: Some([0x55; 32]),
-                endpoint: Some("10.200.9.2:51821".parse().unwrap()),
+                endpoint: Some("192.0.2.2:51821".parse().unwrap()),
                 persistent_keepalive_secs: 25,
                 allowed_ips: vec![WgAllowedIp::host_ula_128(ula_b)],
             }],
@@ -256,19 +256,7 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
         "set FABRIC_LIVE_NETNS=1 to run Linux kernel netns test"
     );
 
-    let wg_ctl = std::env::var("FABRIC_WG_CTL")
-        .or_else(|_| std::env::var("CARGO_BIN_EXE_overwire-wg-ctl"))
-        .unwrap_or_else(|_| {
-            std::env::current_exe()
-                .expect("current_exe")
-                .parent()
-                .expect("deps dir")
-                .parent()
-                .expect("target profile dir")
-                .join("overwire-wg-ctl")
-                .display()
-                .to_string()
-        });
+    let wg_ctl = env!("CARGO_BIN_EXE_overwire-wg-ctl");
     let ns_a = "fab-m9-a";
     let ns_b = "fab-m9-b";
     let _guard = NetnsGuard {
@@ -320,14 +308,14 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
     run_net_cmd(
         Some(ns_a),
         "ip",
-        &["addr", "add", "10.200.9.1/24", "dev", "veth-fab-a"],
+        &["addr", "add", "192.0.2.1/24", "dev", "veth-fab-a"],
     )
     .await
     .unwrap();
     run_net_cmd(
         Some(ns_b),
         "ip",
-        &["addr", "add", "10.200.9.2/24", "dev", "veth-fab-b"],
+        &["addr", "add", "192.0.2.2/24", "dev", "veth-fab-b"],
     )
     .await
     .unwrap();
@@ -385,7 +373,7 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
     // Configure both WireGuard devices purely through our NETLINK_GENERIC client inside each netns!
     run_net_cmd(
         Some(ns_a),
-        &wg_ctl,
+        wg_ctl,
         &[
             "apply",
             "wg-fab0",
@@ -393,7 +381,7 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
             "51820",
             &pub_b_hex,
             &psk_hex,
-            "10.200.9.2:51821",
+            "192.0.2.2:51821",
             &ula_b_s,
         ],
     )
@@ -401,7 +389,7 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
     .unwrap();
     run_net_cmd(
         Some(ns_b),
-        &wg_ctl,
+        wg_ctl,
         &[
             "apply",
             "wg-fab0",
@@ -409,14 +397,14 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
             "51821",
             &pub_a_hex,
             &psk_hex,
-            "10.200.9.1:51820",
+            "192.0.2.1:51820",
             &ula_a_s,
         ],
     )
     .await
     .unwrap();
 
-    let query_a = run_net_cmd(Some(ns_a), &wg_ctl, &["query", "wg-fab0"])
+    let query_a = run_net_cmd(Some(ns_a), wg_ctl, &["query", "wg-fab0"])
         .await
         .unwrap();
     assert!(query_a.contains("ifname=wg-fab0 port=51820 peers=1"));
