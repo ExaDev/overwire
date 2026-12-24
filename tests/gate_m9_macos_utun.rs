@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Milestone M9-2 verification: Darwin `utun` BSD framing, pure-Rust userspace WireGuard tunnel,
-//! OOB `PSK_*` rotation, `/etc/resolver/fabric.internal`, MP-QUIC `bridge*` failover, and `VZFileHandle` socketpair bridge.
+//! OOB `PSK_*` rotation, `/etc/resolver/fabric.internal`, MP-QUIC `bridge*` failover, and the socket pair bridge of a macOS virtual machine.
 
 use std::net::Ipv6Addr;
 
@@ -9,11 +9,9 @@ use fabric_traits::WgVipController;
 use overwire::linux_netlink::wireguard_public_key;
 use overwire::macos_utun::{
     decode_darwin_utun_frame, encode_darwin_utun_frame, parse_darwin_ifconfig,
-    DarwinResolverConfig, MpQuicPathScheduler, UserspaceWgTunnel, VzNetSocketBridge,
-    DARWIN_AF_INET, DARWIN_AF_INET6,
+    DarwinResolverConfig, MpQuicPathScheduler, UserspaceWgTunnel, DARWIN_AF_INET, DARWIN_AF_INET6,
 };
 use overwire::OverwireController;
-use tokio::net::UnixStream;
 
 fn clamp(seed: u8) -> [u8; 32] {
     let mut k = [seed; 32];
@@ -143,18 +141,12 @@ async fn userspace_wg_utun_live_udp_psk_rotation_vip_admission_and_mpquic_failov
     bad[0] ^= 0xff;
     assert!(verifier.open_packet(&bad).is_err());
 
-    // MP-QUIC Thunderbolt pull 0 ms failover + VZ socketpair bridge.
+    // MP-QUIC Thunderbolt pull 0 ms failover.
     let mut sched = MpQuicPathScheduler::default();
     sched.add_path("en0", 10, false);
     sched.add_path("bridge0", 100, true);
     assert_eq!(sched.select_primary().unwrap().iface, "bridge0");
     assert_eq!(sched.drop_interface_0ms("bridge0").unwrap().iface, "en0");
-
-    let (s1, s2) = UnixStream::pair().unwrap();
-    let mut b1 = VzNetSocketBridge::from_unix_stream(s1);
-    let mut b2 = VzNetSocketBridge::from_unix_stream(s2);
-    b1.send_packet(b"vz-l2-frame").await.unwrap();
-    assert_eq!(b2.recv_packet().await.unwrap(), b"vz-l2-frame");
 
     // Portable Darwin ifconfig parser check.
     let parsed = parse_darwin_ifconfig(
@@ -162,6 +154,19 @@ async fn userspace_wg_utun_live_udp_psk_rotation_vip_admission_and_mpquic_failov
     );
     assert!(parsed.iter().any(|i| i.is_thunderbolt_bridge && i.up));
     assert!(parsed.iter().any(|i| i.is_utun && i.mtu == 1380));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_frame_crosses_the_virtual_machine_socket_bridge_whole() {
+    use overwire::vz_bridge::VzNetSocketBridge;
+    use tokio::net::UnixStream;
+
+    let (s1, s2) = UnixStream::pair().unwrap();
+    let mut b1 = VzNetSocketBridge::from_unix_stream(s1);
+    let mut b2 = VzNetSocketBridge::from_unix_stream(s2);
+    b1.send_packet(b"vz-l2-frame").await.unwrap();
+    assert_eq!(b2.recv_packet().await.unwrap(), b"vz-l2-frame");
 }
 
 #[cfg(target_os = "macos")]

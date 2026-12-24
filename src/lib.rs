@@ -12,6 +12,8 @@ pub mod linux_netlink;
 pub mod macos_utun;
 pub mod psk;
 pub mod tunnel;
+#[cfg(unix)]
+pub mod vz_bridge;
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
