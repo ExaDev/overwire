@@ -57,7 +57,7 @@ pub struct UnderlayAddr {
 
 /// Tier of a local underlay, or `None` when no peer can be given its address: the medium is unknown, there is no usable address, or the address is link-local on something other than a direct cable.
 pub fn classify_underlay_path(path: &UnderlayPath) -> Option<UnderlayTier> {
-    let medium = path.medium.unwrap_or(UnderlayMedium::Wan);
+    let medium = path.medium?;
     let ip = path.local_addr;
     let link_local = match ip {
         IpAddr::V4(ip) => ip.is_link_local(),
@@ -116,8 +116,53 @@ pub fn reachable_underlays(
     local: &[UnderlayPath],
     advertised: &[UnderlayAddr],
 ) -> Vec<UnderlayAddr> {
-    let _ = local;
-    advertised.to_vec()
+    advertised
+        .iter()
+        .filter_map(|peer| {
+            let ip = peer.addr.parse::<SocketAddr>().ok().map(|addr| addr.ip());
+            let tier = match ip.and_then(|ip| routed_tier(local, ip)) {
+                Some(tier) => tier,
+                None => peer.tier.max(best_local_tier(local, ip)?),
+            };
+            Some(UnderlayAddr {
+                tier,
+                ..peer.clone()
+            })
+        })
+        .collect()
+}
+
+/// Best tier at which this host could reach `ip`, which is `None` for a host name, or `None` when no local underlay leads to a link-local `ip`.
+fn best_local_tier(local: &[UnderlayPath], ip: Option<IpAddr>) -> Option<UnderlayTier> {
+    match ip {
+        Some(IpAddr::V6(ip)) if ip.is_unicast_link_local() => None,
+        Some(IpAddr::V4(ip)) if ip.is_link_local() => local
+            .iter()
+            .filter(|path| path.is_link_local_cable())
+            .filter_map(classify_underlay_path)
+            .min(),
+        _ => Some(
+            local
+                .iter()
+                .filter_map(classify_underlay_path)
+                .min()
+                .unwrap_or(UnderlayTier::Wan),
+        ),
+    }
+}
+
+/// Tier of the best direct cable that a transit route to or through `ip` leaves by.
+fn routed_tier(local: &[UnderlayPath], ip: IpAddr) -> Option<UnderlayTier> {
+    local
+        .iter()
+        .filter(|path| path.medium.is_some_and(UnderlayMedium::is_direct_cable))
+        .filter(|path| {
+            path.transit_routes
+                .iter()
+                .any(|route| ip == route.destination || ip == route.via)
+        })
+        .filter_map(classify_underlay_path)
+        .min()
 }
 
 #[cfg(test)]
