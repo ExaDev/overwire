@@ -34,7 +34,7 @@ impl PathHealth {
 
     /// Whether the last probe showed that the address is not directly linked.
     fn is_distant(&self) -> bool {
-        false
+        self.probe_rtt.is_some_and(|rtt| rtt >= DIRECT_LINK_RTT)
     }
 }
 
@@ -68,6 +68,9 @@ impl MultipathRouter {
     /// Puts an address that did not answer into cooldown. A further failure during the cooldown changes nothing, so requests that fail together count once.
     pub fn record_failure(&mut self, peer: HostId, addr: &str, now: BootTime) {
         let health = self.health_mut(peer, addr);
+        if health.is_cooling(now) {
+            return;
+        }
         let doubled = BASE_COOLDOWN_MS.saturating_mul(2u64.saturating_pow(health.failures));
         health.failures = health.failures.saturating_add(1);
         health.probe_rtt = None;
@@ -98,7 +101,7 @@ impl MultipathRouter {
                     claimed
                 };
                 let rtt = health.rtt.unwrap_or(Duration::MAX);
-                (health.is_cooling(now), false, tier, rtt, addr)
+                (health.is_cooling(now), health.failures > 0, tier, rtt, addr)
             })
             .collect();
         ranked.sort_unstable();
@@ -124,7 +127,7 @@ impl MultipathRouter {
                     .copied()
                     .unwrap_or_default();
                 let due = health.probe_again_at.is_some_and(|at| now >= at);
-                !health.is_cooling(now) && (health.rtt.is_none() || due)
+                !health.is_cooling(now) && (health.probe_rtt.is_none() || due)
             })
             .map(|underlay| underlay.addr.clone())
             .collect()
@@ -152,12 +155,12 @@ impl MultipathRouter {
     }
 
     fn health(&self, peer: HostId, addr: &str) -> Option<&PathHealth> {
-        self.health.get(&HostId([0; 32]))?.get(addr)
+        self.health.get(&peer)?.get(addr)
     }
 
     fn health_mut(&mut self, peer: HostId, addr: &str) -> &mut PathHealth {
         self.health
-            .entry(HostId([0; 32]))
+            .entry(peer)
             .or_default()
             .entry(addr.to_owned())
             .or_default()
