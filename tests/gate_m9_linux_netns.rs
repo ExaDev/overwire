@@ -152,7 +152,7 @@ async fn m9_live_dns_server_udp_and_tcp_over_loopback() {
             epoch: 1,
             fault_domain: FaultDomainTuple {
                 site: "m9-lab".into(),
-                host: "spark".into(),
+                host: "example-host".into(),
                 rack_or_switch: Some("tb0".into()),
                 shared_domain_id: None,
                 asn: None,
