@@ -8,11 +8,13 @@ use fabric_schema::clock::BootTime;
 use fabric_schema::cose::{CoseSignEnvelope, PeeringGrant};
 use fabric_schema::identity::{FabricId, HostId};
 use fabric_traits::{FabricError, FabricResult};
-use overwire_common::AdmitKey;
+use overwire_common::{AdmitKey, INNER_DESTINATION, INNER_SOURCE};
 use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
 
 pub use overwire_common::IPPROTO_IPV6 as IPPROTO_IPV6_ENCAP;
+
+const NANOS_PER_MILLI: u64 = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ip6TnlExternalConfig {
@@ -179,13 +181,45 @@ impl TunnelPolicyTable {
         now_ms: u64,
         now_boot: BootTime,
     ) -> BTreeMap<AdmitKey, u64> {
-        let _ = (
-            now_ms,
-            ipam.vip_owners().count(),
-            ipam.ulas_of(HostId([0; 32])).count(),
-            self.vip_moved.open_windows(now_boot).count(),
-        );
-        BTreeMap::new()
+        let key = |outer: Ipv6Addr, inner: [u8; 16], field| AdmitKey {
+            outer: outer.octets(),
+            inner,
+            field,
+        };
+        let ends_at = |boot_ms: u64| boot_ms.saturating_mul(NANOS_PER_MILLI);
+        let owned = ipam
+            .vip_owners()
+            .map(|(ula, wg_vip)| (key(ula, wg_vip.octets(), INNER_SOURCE), u64::MAX));
+        let moved = self
+            .vip_moved
+            .open_windows(now_boot)
+            .flat_map(|(wg_vip, from, until)| {
+                ipam.ulas_of(from).map(move |ula| {
+                    (
+                        key(ula, wg_vip.octets(), INNER_DESTINATION),
+                        ends_at(until.as_millis()),
+                    )
+                })
+            });
+        let peered = self
+            .peering_grants
+            .values()
+            .filter(|installed| now_ms < installed.grant.expires_at_ms)
+            .flat_map(|InstalledGrant { grant, signers }| {
+                let left_ms = grant.expires_at_ms - now_ms;
+                let expiry = ends_at(now_boot.as_millis().saturating_add(left_ms));
+                signers
+                    .iter()
+                    .flat_map(|signer| ipam.ulas_of(*signer))
+                    .map(move |ula| (key(ula, grant.bilateral_wg_vip, INNER_SOURCE), expiry))
+            });
+        let mut rules = BTreeMap::new();
+        for (key, expiry) in owned.chain(moved).chain(peered) {
+            // An address may be owned and peered, or peered twice, and the rule that ends last counts.
+            let latest = rules.entry(key).or_insert(expiry);
+            *latest = expiry.max(*latest);
+        }
+        rules
     }
 }
 

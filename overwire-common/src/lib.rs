@@ -108,11 +108,13 @@ pub fn is_admitted(
     now_ns: u64,
     expiry: impl Fn(&AdmitKey) -> Option<u64>,
 ) -> bool {
-    let _ = (dst, now_ns);
-    let _ = expiry(&AdmitKey {
-        outer,
-        inner: src,
-        field: INNER_SOURCE,
-    });
-    true
+    let holds = |inner, field| {
+        let key = AdmitKey {
+            outer,
+            inner,
+            field,
+        };
+        matches!(expiry(&key), Some(expiry) if now_ns < expiry)
+    };
+    holds(src, INNER_SOURCE) || holds(dst, INNER_DESTINATION)
 }
