@@ -14,6 +14,7 @@ pub mod macos_utun;
 pub mod multipath;
 pub mod prober;
 pub mod psk;
+pub mod route_table;
 pub mod tunnel;
 #[cfg(all(feature = "loader", target_os = "linux"))]
 pub mod tunnel_filter;
@@ -44,6 +45,7 @@ pub use psk::{
     PskCoordinator, PskWatchdogAction, HANDSHAKE_STALLED_MS, MAX_RESYNC_BACKOFF_MS,
     PSK_RETRY_INTERVAL_MS, PSK_WATCHDOG_TIMEOUT_MS,
 };
+pub use route_table::HostRouteTable;
 pub use tunnel::{
     IngressPacket, Ip6TnlExternalConfig, MptcpPathManager, MptcpSubflowPath, TunnelAdmitVerdict,
     TunnelPolicyTable, IPPROTO_IPV6_ENCAP,
