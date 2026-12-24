@@ -152,14 +152,14 @@ pub struct MptcpPathManager {
 }
 
 impl MptcpPathManager {
-    /// Register an underlay path (`ADD_ADDR`) assigning a unique non-colliding `addr_id`.
+    /// Register an underlay path (`ADD_ADDR`) assigning a unique non-colliding `addr_id`. An underlay that was drained and came back serves again under the `addr_id` it had.
     pub fn add_addr(
         &mut self,
         underlay_id: &str,
         local_ula: Ipv6Addr,
         backup: bool,
     ) -> FabricResult<u8> {
-        if let Some(existing) = self.subflows.get(underlay_id) {
+        if let Some(existing) = self.subflows.get(underlay_id).filter(|path| path.active) {
             return Ok(existing.addr_id);
         }
         if self
@@ -171,8 +171,13 @@ impl MptcpPathManager {
                 "duplicate active MPTCP local ULA {local_ula} (-EEXIST prevented)"
             )));
         }
-        self.next_id = self.next_id.wrapping_add(1).max(1);
-        let id = self.next_id;
+        let id = match self.subflows.get(underlay_id) {
+            Some(drained) => drained.addr_id,
+            None => {
+                self.next_id = self.next_id.wrapping_add(1).max(1);
+                self.next_id
+            }
+        };
         self.subflows.insert(
             underlay_id.to_string(),
             MptcpSubflowPath {
