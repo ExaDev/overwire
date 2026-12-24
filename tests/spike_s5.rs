@@ -391,11 +391,11 @@ async fn spike_s5_dns_nat46_hrw_wake_residency_relay_and_qos() {
     assert_eq!(ctrl.hrw_wake_dormant(svc).await.unwrap(), target_host);
 
     // Stable external CIDR egress route binding.
-    ctrl.set_cidr_route(Ipv4Addr::new(10, 200, 0, 0), 16, h1)
+    ctrl.set_cidr_route(Ipv4Addr::new(198, 51, 100, 0), 24, h1)
         .await
         .unwrap();
     assert!(ctrl
-        .set_cidr_route(Ipv4Addr::new(10, 0, 0, 0), 33, h1)
+        .set_cidr_route(Ipv4Addr::new(198, 51, 100, 0), 33, h1)
         .await
         .is_err());
 
