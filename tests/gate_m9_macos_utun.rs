@@ -6,13 +6,13 @@ use std::net::Ipv6Addr;
 
 use fabric_schema::identity::{EntityId, FabricId, HostId};
 use fabric_traits::WgVipController;
-use overwire::OverwireController;
 use overwire::linux_netlink::wireguard_public_key;
 use overwire::macos_utun::{
-    DARWIN_AF_INET, DARWIN_AF_INET6, DarwinResolverConfig, MpQuicPathScheduler,
-    UserspaceWgTunnel, VzNetSocketBridge, decode_darwin_utun_frame, encode_darwin_utun_frame,
-    parse_darwin_ifconfig,
+    decode_darwin_utun_frame, encode_darwin_utun_frame, parse_darwin_ifconfig,
+    DarwinResolverConfig, MpQuicPathScheduler, UserspaceWgTunnel, VzNetSocketBridge,
+    DARWIN_AF_INET, DARWIN_AF_INET6,
 };
+use overwire::OverwireController;
 use tokio::net::UnixStream;
 
 fn clamp(seed: u8) -> [u8; 32] {
@@ -26,11 +26,17 @@ fn clamp(seed: u8) -> [u8; 32] {
 fn darwin_utun_af_framing_and_resolver_roundtrip() {
     let v4 = [0x45u8, 0, 0, 20, 0, 0, 0, 0, 64, 17, 0, 0];
     let f4 = encode_darwin_utun_frame(&v4).unwrap();
-    assert_eq!(decode_darwin_utun_frame(&f4).unwrap(), (DARWIN_AF_INET, &v4[..]));
+    assert_eq!(
+        decode_darwin_utun_frame(&f4).unwrap(),
+        (DARWIN_AF_INET, &v4[..])
+    );
 
     let v6 = [0x60u8, 0, 0, 0, 0, 4, 59, 64];
     let f6 = encode_darwin_utun_frame(&v6).unwrap();
-    assert_eq!(decode_darwin_utun_frame(&f6).unwrap(), (DARWIN_AF_INET6, &v6[..]));
+    assert_eq!(
+        decode_darwin_utun_frame(&f6).unwrap(),
+        (DARWIN_AF_INET6, &v6[..])
+    );
 
     assert!(encode_darwin_utun_frame(&[0x50, 0]).is_err());
 
@@ -60,7 +66,9 @@ async fn userspace_wg_utun_live_udp_psk_rotation_vip_admission_and_mpquic_failov
     let vip_a = ctrl_b.allocate_vip(fab, ent_a);
     let vip_b = ctrl_b.allocate_vip(fab, ent_b);
     let spoof_vip: Ipv6Addr = "fd99::dead".parse().unwrap();
-    ctrl_b.associate_vip(peer_a_on_b.peer_underlay_ula, vip_a).unwrap();
+    ctrl_b
+        .associate_vip(peer_a_on_b.peer_underlay_ula, vip_a)
+        .unwrap();
 
     let priv_a = clamp(0x31);
     let priv_b = clamp(0x42);
@@ -69,32 +77,59 @@ async fn userspace_wg_utun_live_udp_psk_rotation_vip_admission_and_mpquic_failov
     let ula_b = ctrl_b.derive_ula_ip(fab, host_b, "bridge0");
     let psk1 = [0x55u8; 32];
 
-    let mut tun_a =
-        UserspaceWgTunnel::new("wg-utun0", priv_a, pub_b, ula_b, 1, psk1).unwrap();
-    let mut tun_b =
-        UserspaceWgTunnel::new("wg-utun0", priv_b, pub_a, peer_a_on_b.peer_underlay_ula, 1, psk1)
-            .unwrap();
+    let mut tun_a = UserspaceWgTunnel::new("wg-utun0", priv_a, pub_b, ula_b, 1, psk1).unwrap();
+    let mut tun_b = UserspaceWgTunnel::new(
+        "wg-utun0",
+        priv_b,
+        pub_a,
+        peer_a_on_b.peer_underlay_ula,
+        1,
+        psk1,
+    )
+    .unwrap();
 
-    let addr_a = tun_a.bind_udp("127.0.0.1:0".parse().unwrap()).await.unwrap();
-    let addr_b = tun_b.bind_udp("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let addr_a = tun_a
+        .bind_udp("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr_b = tun_b
+        .bind_udp("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
 
     // Legitimate inner wg_vip crosses live UDP encrypted tunnel and passes admission.
-    tun_a.send_inner_ipv6(addr_b, vip_a, vip_b, b"mac-to-linux-m9").await.unwrap();
+    tun_a
+        .send_inner_ipv6(addr_b, vip_a, vip_b, b"mac-to-linux-m9")
+        .await
+        .unwrap();
     let (src, dst, body) = tun_b.recv_inner_ipv6(&ctrl_b, 1_000).await.unwrap();
-    assert_eq!((src, dst, body.as_slice()), (vip_a, vip_b, b"mac-to-linux-m9".as_slice()));
+    assert_eq!(
+        (src, dst, body.as_slice()),
+        (vip_a, vip_b, b"mac-to-linux-m9".as_slice())
+    );
 
     // Spoofed inner wg_vip is rejected even after cryptographic decryption.
-    tun_a.send_inner_ipv6(addr_b, spoof_vip, vip_b, b"spoofed").await.unwrap();
+    tun_a
+        .send_inner_ipv6(addr_b, spoof_vip, vip_b, b"spoofed")
+        .await
+        .unwrap();
     assert!(tun_b.recv_inner_ipv6(&ctrl_b, 1_000).await.is_err());
 
     // OOB PSK rotation updates both endpoints cleanly.
     let psk2 = [0x77u8; 32];
     tun_a.rotate_psk(2, psk2).unwrap();
     tun_b.rotate_psk(2, psk2).unwrap();
-    tun_b.send_inner_ipv6(addr_a, vip_b, vip_a, b"epoch-2-ok").await.unwrap();
+    tun_b
+        .send_inner_ipv6(addr_a, vip_b, vip_a, b"epoch-2-ok")
+        .await
+        .unwrap();
     let ctrl_a = OverwireController::new(fab, host_a, "bridge0");
-    let peer_b_on_a = ctrl_a.bind_underlay_peer(host_b, "bridge0", "wg-utun0", 1420, 1280).unwrap();
-    ctrl_a.associate_vip(peer_b_on_a.peer_underlay_ula, vip_b).unwrap();
+    let peer_b_on_a = ctrl_a
+        .bind_underlay_peer(host_b, "bridge0", "wg-utun0", 1420, 1280)
+        .unwrap();
+    ctrl_a
+        .associate_vip(peer_b_on_a.peer_underlay_ula, vip_b)
+        .unwrap();
     let (_, _, reply) = tun_a.recv_inner_ipv6(&ctrl_a, 2_000).await.unwrap();
     assert_eq!(reply, b"epoch-2-ok");
 

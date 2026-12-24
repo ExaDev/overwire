@@ -260,9 +260,17 @@ pub fn build_wg_set_device_msg(
     let mut body = vec![WG_CMD_SET_DEVICE, WG_GENL_VERSION, 0, 0];
     push_nla_str(&mut body, WGDEVICE_A_IFNAME, &cfg.ifname);
     push_nla(&mut body, WGDEVICE_A_PRIVATE_KEY, &cfg.private_key);
-    push_nla(&mut body, WGDEVICE_A_LISTEN_PORT, &cfg.listen_port.to_ne_bytes());
+    push_nla(
+        &mut body,
+        WGDEVICE_A_LISTEN_PORT,
+        &cfg.listen_port.to_ne_bytes(),
+    );
     if cfg.replace_peers {
-        push_nla(&mut body, WGDEVICE_A_FLAGS, &WGDEVICE_F_REPLACE_PEERS.to_ne_bytes());
+        push_nla(
+            &mut body,
+            WGDEVICE_A_FLAGS,
+            &WGDEVICE_F_REPLACE_PEERS.to_ne_bytes(),
+        );
     }
 
     if !cfg.peers.is_empty() {
@@ -274,7 +282,11 @@ pub fn build_wg_set_device_msg(
                     if let Some(psk) = peer.preshared_key {
                         push_nla(pbuf, WGPEER_A_PRESHARED_KEY, &psk);
                     }
-                    push_nla(pbuf, WGPEER_A_FLAGS, &WGPEER_F_REPLACE_ALLOWEDIPS.to_ne_bytes());
+                    push_nla(
+                        pbuf,
+                        WGPEER_A_FLAGS,
+                        &WGPEER_F_REPLACE_ALLOWEDIPS.to_ne_bytes(),
+                    );
                     if let Some(ep) = peer.endpoint {
                         push_nla(pbuf, WGPEER_A_ENDPOINT, &encode_sockaddr_bytes(ep));
                     }
@@ -290,11 +302,19 @@ pub fn build_wg_set_device_msg(
                                 push_nla_nested(aips_buf, aidx_u16, |abuf| {
                                     match aip.addr {
                                         IpAddr::V4(v4) => {
-                                            push_nla(abuf, WGALLOWEDIP_A_FAMILY, &AF_INET_U16.to_ne_bytes());
+                                            push_nla(
+                                                abuf,
+                                                WGALLOWEDIP_A_FAMILY,
+                                                &AF_INET_U16.to_ne_bytes(),
+                                            );
                                             push_nla(abuf, WGALLOWEDIP_A_IPADDR, &v4.octets());
                                         }
                                         IpAddr::V6(v6) => {
-                                            push_nla(abuf, WGALLOWEDIP_A_FAMILY, &AF_INET6_U16.to_ne_bytes());
+                                            push_nla(
+                                                abuf,
+                                                WGALLOWEDIP_A_FAMILY,
+                                                &AF_INET6_U16.to_ne_bytes(),
+                                            );
                                             push_nla(abuf, WGALLOWEDIP_A_IPADDR, &v6.octets());
                                         }
                                     }
@@ -308,7 +328,13 @@ pub fn build_wg_set_device_msg(
         });
     }
 
-    Ok(wrap_nlmsg(wg_family_id, NLM_F_REQUEST | NLM_F_ACK, seq, 0, &body))
+    Ok(wrap_nlmsg(
+        wg_family_id,
+        NLM_F_REQUEST | NLM_F_ACK,
+        seq,
+        0,
+        &body,
+    ))
 }
 
 /// Encode a `WG_CMD_GET_DEVICE` dump message for querying live WireGuard state.
@@ -327,7 +353,11 @@ pub fn parse_wg_get_device_reply(nl_body: &[u8]) -> FabricResult<WgDeviceSnapsho
     for attr in parse_nlas(&nl_body[GENL_HDR_LEN..])? {
         match attr.kind {
             WGDEVICE_A_IFNAME => {
-                let s = attr.payload.split(|&b| b == 0).next().unwrap_or(attr.payload);
+                let s = attr
+                    .payload
+                    .split(|&b| b == 0)
+                    .next()
+                    .unwrap_or(attr.payload);
                 snap.ifname = String::from_utf8_lossy(s).into_owned();
             }
             WGDEVICE_A_PUBLIC_KEY if attr.payload.len() == 32 => {
@@ -411,9 +441,14 @@ pub fn decode_nlmsg_error(nl_body: &[u8]) -> Option<i32> {
 mod linux_socket {
     use super::*;
     use rustix::net::netlink::{self, SocketAddrNetlink};
-    use rustix::net::{AddressFamily, Protocol, RecvFlags, SendFlags, SocketType, bind, recv, sendto, socket};
+    use rustix::net::{
+        bind, recv, sendto, socket, AddressFamily, Protocol, RecvFlags, SendFlags, SocketType,
+    };
 
-    fn netlink_exchange(protocol: Option<Protocol>, req: &[u8]) -> FabricResult<Vec<(u16, Vec<u8>)>> {
+    fn netlink_exchange(
+        protocol: Option<Protocol>,
+        req: &[u8],
+    ) -> FabricResult<Vec<(u16, Vec<u8>)>> {
         let fd = socket(AddressFamily::NETLINK, SocketType::RAW, protocol)
             .map_err(|e| FabricError::Transport(format!("AF_NETLINK socket: {e}")))?;
         bind(&fd, &SocketAddrNetlink::new(0, 0))
@@ -433,10 +468,9 @@ mod linux_socket {
             let mut slice = &buf[..nread];
             let mut done = false;
             while slice.len() >= NLMSG_HDR_LEN {
-                let len = usize::try_from(u32::from_ne_bytes([
-                    slice[0], slice[1], slice[2], slice[3],
-                ]))
-                .unwrap_or(0);
+                let len =
+                    usize::try_from(u32::from_ne_bytes([slice[0], slice[1], slice[2], slice[3]]))
+                        .unwrap_or(0);
                 let msg_type = u16::from_ne_bytes([slice[4], slice[5]]);
                 if len < NLMSG_HDR_LEN || len > slice.len() {
                     return Err(FabricError::Transport(format!(
@@ -467,7 +501,9 @@ mod linux_socket {
             }
             if done || (u16::from_ne_bytes([buf[6], buf[7]]) & 0x0002) == 0 {
                 // Stop if NLMSG_DONE, NLMSG_ERROR ACK, or non-NLM_F_MULTI single reply.
-                if done || !replies.is_empty() && (u16::from_ne_bytes([buf[6], buf[7]]) & 0x0002) == 0 {
+                if done
+                    || !replies.is_empty() && (u16::from_ne_bytes([buf[6], buf[7]]) & 0x0002) == 0
+                {
                     break;
                 }
             }
@@ -501,7 +537,11 @@ mod linux_socket {
             let ifindex = u32::from_ne_bytes([body[4], body[5], body[6], body[7]]);
             for attr in parse_nlas(&body[16..])? {
                 if attr.kind == IFLA_IFNAME {
-                    let name = attr.payload.split(|&b| b == 0).next().unwrap_or(attr.payload);
+                    let name = attr
+                        .payload
+                        .split(|&b| b == 0)
+                        .next()
+                        .unwrap_or(attr.payload);
                     links.push((ifindex, String::from_utf8_lossy(name).into_owned()));
                     break;
                 }
@@ -564,8 +604,7 @@ mod linux_socket {
 }
 
 pub use linux_socket::{
-    apply_wg_device_genetlink, list_kernel_links, query_wg_device_genetlink,
-    resolve_genl_family_id,
+    apply_wg_device_genetlink, list_kernel_links, query_wg_device_genetlink, resolve_genl_family_id,
 };
 
 /// Run a typed OS networking command optionally scoped inside a named Linux `netns`.
@@ -612,27 +651,51 @@ pub async fn configure_linux_ip6tnl_tc_and_mptcp(
     let wg_mtu_s = wg_mtu.to_string();
     let inner_mtu_s = inner_mtu.to_string();
 
-    run_net_cmd(netns, "ip", &["link", "set", "dev", wg_iface, "mtu", &wg_mtu_s]).await?;
-    run_net_cmd(netns, "ip", &["-6", "addr", "replace", &ula_cidr, "dev", wg_iface]).await?;
+    run_net_cmd(
+        netns,
+        "ip",
+        &["link", "set", "dev", wg_iface, "mtu", &wg_mtu_s],
+    )
+    .await?;
+    run_net_cmd(
+        netns,
+        "ip",
+        &["-6", "addr", "replace", &ula_cidr, "dev", wg_iface],
+    )
+    .await?;
     run_net_cmd(netns, "ip", &["link", "set", "dev", wg_iface, "up"]).await?;
 
     // Best-effort load ip6_tunnel before adding ip6tnl external.
-    let _ = run_net_cmd(netns, "ip", &[
-        "link",
-        "add",
-        tnl_iface,
-        "type",
-        "ip6tnl",
-        "external",
-        "encaplimit",
-        "none",
-    ])
+    let _ = run_net_cmd(
+        netns,
+        "ip",
+        &[
+            "link",
+            "add",
+            tnl_iface,
+            "type",
+            "ip6tnl",
+            "external",
+            "encaplimit",
+            "none",
+        ],
+    )
     .await?;
-    run_net_cmd(netns, "ip", &["link", "set", "dev", tnl_iface, "mtu", &inner_mtu_s]).await?;
+    run_net_cmd(
+        netns,
+        "ip",
+        &["link", "set", "dev", tnl_iface, "mtu", &inner_mtu_s],
+    )
+    .await?;
     run_net_cmd(netns, "ip", &["link", "set", "dev", tnl_iface, "up"]).await?;
 
     // Apply P0-P5 AQM discipline with fq_codel on the encrypted WireGuard outer interface.
-    run_net_cmd(netns, "tc", &["qdisc", "replace", "dev", wg_iface, "root", "fq_codel"]).await?;
+    run_net_cmd(
+        netns,
+        "tc",
+        &["qdisc", "replace", "dev", wg_iface, "root", "fq_codel"],
+    )
+    .await?;
 
     // Enable userspace MPTCP path manager inside this network namespace.
     run_net_cmd(netns, "sysctl", &["-qw", "net.mptcp.enabled=1"]).await?;

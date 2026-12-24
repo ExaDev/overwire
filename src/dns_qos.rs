@@ -38,17 +38,28 @@ pub struct FabricServiceDirectory {
 }
 
 impl FabricServiceDirectory {
-    pub fn bind_endpoint(&mut self, name_fqdn: Option<&str>, record: EndpointRecord, entity_id: EntityId) {
+    pub fn bind_endpoint(
+        &mut self,
+        name_fqdn: Option<&str>,
+        record: EndpointRecord,
+        entity_id: EntityId,
+    ) {
         let list = self.endpoints_by_vip.entry(record.wg_vip).or_default();
         list.retain(|r| r.host_id != record.host_id);
         list.push(record.clone());
-        self.entity_vips.insert(entity_id, Ipv6Addr::from(record.wg_vip));
+        self.entity_vips
+            .insert(entity_id, Ipv6Addr::from(record.wg_vip));
         if let Some(fqdn) = name_fqdn {
             self.dns_names.insert(fqdn.to_string(), entity_id);
         }
     }
 
-    pub fn handoff_vip(&mut self, entity_id: EntityId, dst_host: HostId, new_epoch: u64) -> FabricResult<()> {
+    pub fn handoff_vip(
+        &mut self,
+        entity_id: EntityId,
+        dst_host: HostId,
+        new_epoch: u64,
+    ) -> FabricResult<()> {
         let vip = *self
             .entity_vips
             .get(&entity_id)
@@ -80,7 +91,9 @@ impl FabricServiceDirectory {
             .get_mut(&vip.octets())
             .ok_or_else(|| FabricError::NotFound("endpoint list absent".into()))?;
         if list.is_empty() {
-            return Err(FabricError::NotFound("no candidate endpoints to wake".into()));
+            return Err(FabricError::NotFound(
+                "no candidate endpoints to wake".into(),
+            ));
         }
         if let Some(active) = list.iter().find(|r| r.state == EndpointState::Active) {
             return Ok(active.host_id);
@@ -105,7 +118,9 @@ impl FabricServiceDirectory {
                 }
             }
         }
-        let winner = best.map(|(_, h)| h).ok_or_else(|| FabricError::NotFound("no winner".into()))?;
+        let winner = best
+            .map(|(_, h)| h)
+            .ok_or_else(|| FabricError::NotFound("no winner".into()))?;
         for rec in list.iter_mut() {
             if rec.host_id == winner {
                 rec.state = EndpointState::Active;
@@ -115,9 +130,16 @@ impl FabricServiceDirectory {
         Ok(winner)
     }
 
-    pub fn set_cidr_route(&mut self, cidr_v4: Ipv4Addr, prefix_len: u8, via_host: HostId) -> FabricResult<()> {
+    pub fn set_cidr_route(
+        &mut self,
+        cidr_v4: Ipv4Addr,
+        prefix_len: u8,
+        via_host: HostId,
+    ) -> FabricResult<()> {
         if prefix_len > 32 {
-            return Err(FabricError::InvalidState(format!("invalid v4 prefix {prefix_len}")));
+            return Err(FabricError::InvalidState(format!(
+                "invalid v4 prefix {prefix_len}"
+            )));
         }
         self.cidr_routes.insert((cidr_v4, prefix_len), via_host);
         Ok(())
@@ -164,7 +186,9 @@ impl FabricServiceDirectory {
     pub fn select_blind_relay(&self, residency_allow: &[String]) -> FabricResult<&BlindRelayNode> {
         self.blind_relays
             .iter()
-            .find(|r| residency_allow.is_empty() || residency_allow.iter().any(|reg| reg == &r.region))
+            .find(|r| {
+                residency_allow.is_empty() || residency_allow.iter().any(|reg| reg == &r.region)
+            })
             .ok_or_else(|| {
                 FabricError::Denied(format!(
                     "no blind relay available inside residency_allow {residency_allow:?}"
@@ -186,7 +210,12 @@ impl WfqQosShaper {
         *bal = bal.saturating_add(credit_bytes);
     }
 
-    pub fn enqueue(&mut self, principal: HostId, qos: QosClass, packet: Vec<u8>) -> FabricResult<()> {
+    pub fn enqueue(
+        &mut self,
+        principal: HostId,
+        qos: QosClass,
+        packet: Vec<u8>,
+    ) -> FabricResult<()> {
         let len = u64::try_from(packet.len()).unwrap_or(u64::MAX);
         let bal = self.buckets_bytes.entry(principal).or_insert(0);
         if *bal < len && !matches!(qos, QosClass::P0UrgentControl) {
@@ -195,7 +224,10 @@ impl WfqQosShaper {
             ));
         }
         *bal = bal.saturating_sub(len);
-        self.queues.entry(qos).or_default().push_back((principal, packet));
+        self.queues
+            .entry(qos)
+            .or_default()
+            .push_back((principal, packet));
         Ok(())
     }
 

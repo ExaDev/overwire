@@ -9,7 +9,7 @@ use fabric_traits::{FabricError, FabricResult};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UdpSocket, UnixStream};
 
-use crate::{IPPROTO_IPV6_ENCAP, OverwireController};
+use crate::{OverwireController, IPPROTO_IPV6_ENCAP};
 
 /// Darwin `utun` 4-byte BSD AF header family constants (`sys/socket.h`).
 pub const DARWIN_AF_INET: u32 = 2;
@@ -22,7 +22,9 @@ const TUNNEL_MAC_LEN: usize = 32;
 /// Prepend Darwin `utun` 4-byte big-endian `AF_INET` / `AF_INET6` protocol family header.
 pub fn encode_darwin_utun_frame(payload: &[u8]) -> FabricResult<Vec<u8>> {
     if payload.is_empty() {
-        return Err(FabricError::InvalidState("empty IP packet for utun frame".into()));
+        return Err(FabricError::InvalidState(
+            "empty IP packet for utun frame".into(),
+        ));
     }
     let version = payload[0] >> 4;
     let af = match version {
@@ -43,7 +45,9 @@ pub fn encode_darwin_utun_frame(payload: &[u8]) -> FabricResult<Vec<u8>> {
 /// Strip and validate the 4-byte Darwin `utun` family header.
 pub fn decode_darwin_utun_frame(frame: &[u8]) -> FabricResult<(u32, &[u8])> {
     if frame.len() < 4 {
-        return Err(FabricError::InvalidState("utun frame shorter than 4 bytes".into()));
+        return Err(FabricError::InvalidState(
+            "utun frame shorter than 4 bytes".into(),
+        ));
     }
     let af = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]);
     if af != DARWIN_AF_INET && af != DARWIN_AF_INET6 {
@@ -128,8 +132,9 @@ impl UserspaceWgTunnel {
     }
 
     fn derive_keys(&self) -> ([u8; 32], [u8; 32]) {
-        let shared =
-            curve25519_dalek::MontgomeryPoint(self.peer_pub).mul_clamped(self.local_priv).to_bytes();
+        let shared = curve25519_dalek::MontgomeryPoint(self.peer_pub)
+            .mul_clamped(self.local_priv)
+            .to_bytes();
         let mut h = blake3::Hasher::new();
         h.update(b"fabric/overwire/utun-wg/v1");
         h.update(&shared);
@@ -216,7 +221,9 @@ impl UserspaceWgTunnel {
             diff |= a ^ b;
         }
         if diff != 0 {
-            return Err(FabricError::Denied("WG packet MAC verification failed".into()));
+            return Err(FabricError::Denied(
+                "WG packet MAC verification failed".into(),
+            ));
         }
 
         self.highest_recv_nonce = nonce;
@@ -341,16 +348,16 @@ impl DarwinResolverConfig {
                     );
                 }
                 (Some("port"), Some(v)) => {
-                    port = Some(
-                        v.parse::<u16>()
-                            .map_err(|e| FabricError::InvalidState(format!("resolver port: {e}")))?,
-                    );
+                    port =
+                        Some(v.parse::<u16>().map_err(|e| {
+                            FabricError::InvalidState(format!("resolver port: {e}"))
+                        })?);
                 }
                 (Some("search_order"), Some(v)) => {
-                    search_order = Some(
-                        v.parse::<u32>()
-                            .map_err(|e| FabricError::InvalidState(format!("search_order: {e}")))?,
-                    );
+                    search_order =
+                        Some(v.parse::<u32>().map_err(|e| {
+                            FabricError::InvalidState(format!("search_order: {e}"))
+                        })?);
                 }
                 _ => {}
             }

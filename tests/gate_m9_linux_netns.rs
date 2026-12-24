@@ -8,20 +8,20 @@ use fabric_schema::identity::{
     EndpointRecord, EndpointState, EntityId, FabricId, FaultDomainTuple, HostId, MemberId,
 };
 use fabric_traits::WgVipController;
-use overwire::OverwireController;
 use overwire::dns_server::{
-    DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_ANY, DNS_TYPE_SRV, FabricInternalDnsServer, RCODE_NOERROR,
-    RCODE_NXDOMAIN, RCODE_REFUSED, build_query_packet, parse_response_records,
+    build_query_packet, parse_response_records, FabricInternalDnsServer, DNS_TYPE_A, DNS_TYPE_AAAA,
+    DNS_TYPE_ANY, DNS_TYPE_SRV, RCODE_NOERROR, RCODE_NXDOMAIN, RCODE_REFUSED,
 };
 use overwire::linux_netlink::{
-    AF_INET6_U16, GENL_ID_CTRL, NLA_F_NESTED, NLM_F_ACK, NLM_F_REQUEST, WG_CMD_GET_DEVICE,
-    WG_CMD_SET_DEVICE, WG_GENL_VERSION, WGALLOWEDIP_A_CIDR_MASK, WGALLOWEDIP_A_FAMILY,
-    WGALLOWEDIP_A_IPADDR, WGDEVICE_A_IFNAME, WGDEVICE_A_LISTEN_PORT, WGDEVICE_A_PEERS,
-    WGDEVICE_A_PUBLIC_KEY, WGPEER_A_ALLOWEDIPS, WGPEER_A_PUBLIC_KEY, WgAllowedIp,
-    WgDeviceGenlConfig, WgPeerGenlConfig, build_genl_get_family_msg, build_rtm_getlink_dump_msg,
-    build_wg_get_device_msg, build_wg_set_device_msg, parse_wg_get_device_reply, push_nla,
-    push_nla_nested, push_nla_str, wireguard_public_key,
+    build_genl_get_family_msg, build_rtm_getlink_dump_msg, build_wg_get_device_msg,
+    build_wg_set_device_msg, parse_wg_get_device_reply, push_nla, push_nla_nested, push_nla_str,
+    wireguard_public_key, WgAllowedIp, WgDeviceGenlConfig, WgPeerGenlConfig, AF_INET6_U16,
+    GENL_ID_CTRL, NLA_F_NESTED, NLM_F_ACK, NLM_F_REQUEST, WGALLOWEDIP_A_CIDR_MASK,
+    WGALLOWEDIP_A_FAMILY, WGALLOWEDIP_A_IPADDR, WGDEVICE_A_IFNAME, WGDEVICE_A_LISTEN_PORT,
+    WGDEVICE_A_PEERS, WGDEVICE_A_PUBLIC_KEY, WGPEER_A_ALLOWEDIPS, WGPEER_A_PUBLIC_KEY,
+    WG_CMD_GET_DEVICE, WG_CMD_SET_DEVICE, WG_GENL_VERSION,
 };
+use overwire::OverwireController;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
@@ -43,7 +43,9 @@ fn m9_netlink_wire_codec_and_wireguard_genl_roundtrip() {
     let flags = u16::from_ne_bytes([fam_msg[6], fam_msg[7]]);
     assert_eq!(msg_type, GENL_ID_CTRL);
     assert_eq!(flags, NLM_F_REQUEST | NLM_F_ACK);
-    assert!(fam_msg.windows(b"wireguard\0".len()).any(|w| w == b"wireguard\0"));
+    assert!(fam_msg
+        .windows(b"wireguard\0".len())
+        .any(|w| w == b"wireguard\0"));
 
     let rtm_msg = build_rtm_getlink_dump_msg(2);
     assert_eq!(rtm_msg.len(), 32); // 16B nlmsghdr + 16B ifinfomsg
@@ -84,8 +86,16 @@ fn m9_netlink_wire_codec_and_wireguard_genl_roundtrip() {
     // Synthesize kernel WG_CMD_GET_DEVICE reply body to verify parser round-trip.
     let mut reply_body = vec![WG_CMD_GET_DEVICE, WG_GENL_VERSION, 0, 0];
     push_nla_str(&mut reply_body, WGDEVICE_A_IFNAME, "wg-fab0");
-    push_nla(&mut reply_body, WGDEVICE_A_PUBLIC_KEY, &wireguard_public_key(&priv_a));
-    push_nla(&mut reply_body, WGDEVICE_A_LISTEN_PORT, &51820u16.to_ne_bytes());
+    push_nla(
+        &mut reply_body,
+        WGDEVICE_A_PUBLIC_KEY,
+        &wireguard_public_key(&priv_a),
+    );
+    push_nla(
+        &mut reply_body,
+        WGDEVICE_A_LISTEN_PORT,
+        &51820u16.to_ne_bytes(),
+    );
     push_nla_nested(&mut reply_body, WGDEVICE_A_PEERS, |peers| {
         push_nla_nested(peers, NLA_F_NESTED, |p| {
             push_nla(p, WGPEER_A_PUBLIC_KEY, &pub_b);
@@ -103,10 +113,18 @@ fn m9_netlink_wire_codec_and_wireguard_genl_roundtrip() {
     assert_eq!(snap.ifname, "wg-fab0");
     assert_eq!(snap.listen_port, 51820);
     assert_eq!(snap.peer_public_keys, vec![pub_b]);
-    assert_eq!(snap.peer_allowed_ips[0], vec![WgAllowedIp::host_ula_128(ula_b)]);
+    assert_eq!(
+        snap.peer_allowed_ips[0],
+        vec![WgAllowedIp::host_ula_128(ula_b)]
+    );
 }
 
-async fn udp_dns_query(server: SocketAddr, id: u16, fqdn: &str, qtype: u16) -> overwire::dns_server::ParsedDnsResponse {
+async fn udp_dns_query(
+    server: SocketAddr,
+    id: u16,
+    fqdn: &str,
+    qtype: u16,
+) -> overwire::dns_server::ParsedDnsResponse {
     let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let req = build_query_packet(id, fqdn, qtype).unwrap();
     sock.send_to(&req, server).await.unwrap();
@@ -152,7 +170,13 @@ async fn m9_live_dns_server_udp_and_tcp_over_loopback() {
     .await
     .unwrap();
 
-    let aaaa = udp_dns_query(srv.udp_addr(), 101, "api.prod.fabric.internal", DNS_TYPE_AAAA).await;
+    let aaaa = udp_dns_query(
+        srv.udp_addr(),
+        101,
+        "api.prod.fabric.internal",
+        DNS_TYPE_AAAA,
+    )
+    .await;
     assert_eq!(aaaa.rcode, RCODE_NOERROR);
     assert_eq!(aaaa.aaaa, vec![expected_vip]);
 
@@ -161,11 +185,23 @@ async fn m9_live_dns_server_udp_and_tcp_over_loopback() {
     assert_eq!(a_rec.a.len(), 1);
     assert_eq!(a_rec.a[0].octets()[0] & 0xc0, 0x40); // 100.64.0.0/10 CGNAT
 
-    let srv_rec = udp_dns_query(srv.udp_addr(), 103, "api.prod.fabric.internal", DNS_TYPE_SRV).await;
+    let srv_rec = udp_dns_query(
+        srv.udp_addr(),
+        103,
+        "api.prod.fabric.internal",
+        DNS_TYPE_SRV,
+    )
+    .await;
     assert_eq!(srv_rec.rcode, RCODE_NOERROR);
     assert_eq!(srv_rec.srv_count, 1);
 
-    let nx = udp_dns_query(srv.udp_addr(), 104, "missing.prod.fabric.internal", DNS_TYPE_AAAA).await;
+    let nx = udp_dns_query(
+        srv.udp_addr(),
+        104,
+        "missing.prod.fabric.internal",
+        DNS_TYPE_AAAA,
+    )
+    .await;
     assert_eq!(nx.rcode, RCODE_NXDOMAIN);
 
     let refused = udp_dns_query(srv.udp_addr(), 105, "example.com", DNS_TYPE_A).await;
@@ -246,11 +282,28 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
     let _ = run_net_cmd(None, "modprobe", &["wireguard"]).await;
     let _ = run_net_cmd(None, "modprobe", &["ip6_tunnel"]).await;
 
-    run_net_cmd(None, "ip", &["netns", "add", ns_a]).await.unwrap();
-    run_net_cmd(None, "ip", &["netns", "add", ns_b]).await.unwrap();
-    run_net_cmd(None, "ip", &["link", "add", "veth-fab-a", "type", "veth", "peer", "name", "veth-fab-b"])
+    run_net_cmd(None, "ip", &["netns", "add", ns_a])
         .await
         .unwrap();
+    run_net_cmd(None, "ip", &["netns", "add", ns_b])
+        .await
+        .unwrap();
+    run_net_cmd(
+        None,
+        "ip",
+        &[
+            "link",
+            "add",
+            "veth-fab-a",
+            "type",
+            "veth",
+            "peer",
+            "name",
+            "veth-fab-b",
+        ],
+    )
+    .await
+    .unwrap();
     run_net_cmd(None, "ip", &["link", "set", "veth-fab-a", "netns", ns_a])
         .await
         .unwrap();
@@ -258,24 +311,48 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
         .await
         .unwrap();
 
-    run_net_cmd(Some(ns_a), "ip", &["link", "set", "lo", "up"]).await.unwrap();
-    run_net_cmd(Some(ns_b), "ip", &["link", "set", "lo", "up"]).await.unwrap();
-    run_net_cmd(Some(ns_a), "ip", &["addr", "add", "10.200.9.1/24", "dev", "veth-fab-a"])
+    run_net_cmd(Some(ns_a), "ip", &["link", "set", "lo", "up"])
         .await
         .unwrap();
-    run_net_cmd(Some(ns_b), "ip", &["addr", "add", "10.200.9.2/24", "dev", "veth-fab-b"])
+    run_net_cmd(Some(ns_b), "ip", &["link", "set", "lo", "up"])
         .await
         .unwrap();
-    run_net_cmd(Some(ns_a), "ip", &["link", "set", "veth-fab-a", "up"]).await.unwrap();
-    run_net_cmd(Some(ns_b), "ip", &["link", "set", "veth-fab-b", "up"]).await.unwrap();
+    run_net_cmd(
+        Some(ns_a),
+        "ip",
+        &["addr", "add", "10.200.9.1/24", "dev", "veth-fab-a"],
+    )
+    .await
+    .unwrap();
+    run_net_cmd(
+        Some(ns_b),
+        "ip",
+        &["addr", "add", "10.200.9.2/24", "dev", "veth-fab-b"],
+    )
+    .await
+    .unwrap();
+    run_net_cmd(Some(ns_a), "ip", &["link", "set", "veth-fab-a", "up"])
+        .await
+        .unwrap();
+    run_net_cmd(Some(ns_b), "ip", &["link", "set", "veth-fab-b", "up"])
+        .await
+        .unwrap();
 
     // Create kernel WireGuard devices in both isolated namespaces.
-    run_net_cmd(Some(ns_a), "ip", &["link", "add", "wg-fab0", "type", "wireguard"])
-        .await
-        .unwrap();
-    run_net_cmd(Some(ns_b), "ip", &["link", "add", "wg-fab0", "type", "wireguard"])
-        .await
-        .unwrap();
+    run_net_cmd(
+        Some(ns_a),
+        "ip",
+        &["link", "add", "wg-fab0", "type", "wireguard"],
+    )
+    .await
+    .unwrap();
+    run_net_cmd(
+        Some(ns_b),
+        "ip",
+        &["link", "add", "wg-fab0", "type", "wireguard"],
+    )
+    .await
+    .unwrap();
 
     let fab = FabricId([0x77; 5]);
     let host_a = HostId([0x11; 32]);
@@ -354,12 +431,20 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
 
     let route_b = format!("{ula_b}/128");
     let route_a = format!("{ula_a}/128");
-    run_net_cmd(Some(ns_a), "ip", &["-6", "route", "replace", &route_b, "dev", "wg-fab0"])
-        .await
-        .unwrap();
-    run_net_cmd(Some(ns_b), "ip", &["-6", "route", "replace", &route_a, "dev", "wg-fab0"])
-        .await
-        .unwrap();
+    run_net_cmd(
+        Some(ns_a),
+        "ip",
+        &["-6", "route", "replace", &route_b, "dev", "wg-fab0"],
+    )
+    .await
+    .unwrap();
+    run_net_cmd(
+        Some(ns_b),
+        "ip",
+        &["-6", "route", "replace", &route_a, "dev", "wg-fab0"],
+    )
+    .await
+    .unwrap();
 
     // Real encrypted IPv6 packet exchange across the kernel WireGuard tunnel.
     let ping_out = run_net_cmd(Some(ns_a), "ping", &["-6", "-c", "2", "-W", "2", &ula_b_s])

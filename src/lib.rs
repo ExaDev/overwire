@@ -25,11 +25,14 @@ use fabric_schema::identity::{EndpointRecord, EntityId, FabricId, HostId};
 use fabric_traits::{FabricError, FabricResult, PskProposal, QosClass, WgVipController};
 
 pub use dns_qos::{BlindRelayNode, DnsAnswer, FabricServiceDirectory, WfqQosShaper};
-pub use ipam::{MIN_INNER_MTU, MIN_WG_MTU, UlaIpam, WgUnderlayPeer};
-pub use psk::{PSK_RETRY_INTERVAL_MS, PSK_WATCHDOG_TIMEOUT_MS, PskCoordinator, PskSessionState, PskWatchdogAction};
+pub use ipam::{UlaIpam, WgUnderlayPeer, MIN_INNER_MTU, MIN_WG_MTU};
+pub use psk::{
+    PskCoordinator, PskSessionState, PskWatchdogAction, PSK_RETRY_INTERVAL_MS,
+    PSK_WATCHDOG_TIMEOUT_MS,
+};
 pub use tunnel::{
-    IPPROTO_IPV6_ENCAP, Ip6TnlExternalConfig, MptcpPathManager, MptcpSubflowPath,
-    TunnelAdmitVerdict, TunnelPolicyTable,
+    Ip6TnlExternalConfig, MptcpPathManager, MptcpSubflowPath, TunnelAdmitVerdict,
+    TunnelPolicyTable, IPPROTO_IPV6_ENCAP,
 };
 
 /// Crate contract revision aligned with Milestone M2 (`Spike S5` complete).
@@ -179,9 +182,14 @@ impl OverwireController {
             .inner
             .lock()
             .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
-        guard
-            .tunnel
-            .evaluate_ingress(&guard.ipam, ingress_iface, ip_proto, outer_src_ula, inner_src_wg_vip, now_ms)
+        guard.tunnel.evaluate_ingress(
+            &guard.ipam,
+            ingress_iface,
+            ip_proto,
+            outer_src_ula,
+            inner_src_wg_vip,
+            now_ms,
+        )
     }
 
     /// Add an `MPTCP_PM_TYPE_USERSPACE` subflow path (`ADD_ADDR`) guarding against `-EEXIST`.
@@ -332,7 +340,12 @@ impl WgVipController for OverwireController {
         Ok(())
     }
 
-    async fn handoff_vip(&self, entity_id: EntityId, dst_host: HostId, epoch: u64) -> FabricResult<()> {
+    async fn handoff_vip(
+        &self,
+        entity_id: EntityId,
+        dst_host: HostId,
+        epoch: u64,
+    ) -> FabricResult<()> {
         let mut guard = self
             .inner
             .lock()
@@ -340,7 +353,11 @@ impl WgVipController for OverwireController {
         guard.directory.handoff_vip(entity_id, dst_host, epoch)
     }
 
-    async fn notify_vip_moved(&self, entity_id: EntityId, dst_wg_vip: Ipv6Addr) -> FabricResult<()> {
+    async fn notify_vip_moved(
+        &self,
+        entity_id: EntityId,
+        dst_wg_vip: Ipv6Addr,
+    ) -> FabricResult<()> {
         let mut guard = self
             .inner
             .lock()
@@ -392,6 +409,8 @@ impl WgVipController for OverwireController {
             .inner
             .lock()
             .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
-        guard.directory.set_cidr_route(cidr_v4, prefix_len, via_host)
+        guard
+            .directory
+            .set_cidr_route(cidr_v4, prefix_len, via_host)
     }
 }

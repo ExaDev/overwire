@@ -2,8 +2,8 @@
 //! NAT46/NAT64 (`100.64.0.0/10`, `64:ff9b::/96`), and MTU invariants.
 
 use fabric_schema::identity::{
-    EntityId, FabricId, HostId, derive_nat64_cgnat_v4, derive_underlay_ula, derive_wg_vip,
-    ipv4_to_nat64_v6,
+    derive_nat64_cgnat_v4, derive_underlay_ula, derive_wg_vip, ipv4_to_nat64_v6, EntityId,
+    FabricId, HostId,
 };
 use fabric_traits::{FabricError, FabricResult};
 use std::collections::BTreeMap;
