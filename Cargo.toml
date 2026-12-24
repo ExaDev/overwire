@@ -5,6 +5,22 @@ edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/ExaDev/overwire"
 description = "Mesh L3 WireGuard & ip6tnl Tunnel Controller for Fabric"
+build = "build.rs"
+
+[workspace]
+members = [".", "overwire-common", "overwire-ebpf"]
+default-members = ["."]
+
+# Only the BPF programs need these; they are built for `bpfel-unknown-none` by `build.rs`.
+[profile.release.package.overwire-ebpf]
+debug = 2
+codegen-units = 1
+
+[features]
+# Linux loader that attaches a BPF object its caller supplies. Builds with the stable toolchain.
+loader = ["dep:aya", "overwire-common/user"]
+# Builds the BPF object and embeds it for the loader. Needs `bpf-linker` and the nightly toolchain of `overwire-ebpf/rust-toolchain.toml`.
+ebpf = ["loader"]
 
 [dependencies]
 # These two and `linkd-fabric` have to name the same fabric revision, because Cargo takes two revisions of one repository for two crates with different types. So linkd moves to a new revision first, and this file follows.
@@ -16,12 +32,22 @@ blake3 = "1.5"
 curve25519-dalek = "4"
 ed25519-dalek = "2"
 minicbor = { version = "=2.3.1", default-features = false, features = ["alloc", "derive"] }
+overwire-common = { path = "overwire-common" }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "net", "time", "io-util", "process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+aya = { version = "0.16", optional = true }
 rustix = { version = "1", features = ["net"] }
+
+[build-dependencies]
+anyhow = "1"
+aya-build = "0.2"
+cargo_metadata = "0.23"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["thread"] }
 
 [dev-dependencies]
 link-core = { git = "https://github.com/Mearman/linkd.git", rev = "67bd3cee16e06664e6ea27272d3b274dde30f4da" }

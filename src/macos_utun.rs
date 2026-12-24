@@ -7,7 +7,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use fabric_traits::{FabricError, FabricResult};
 use tokio::net::UdpSocket;
 
-use crate::{IngressPacket, OverwireController, IPPROTO_IPV6_ENCAP};
+use crate::{IngressPacket, OverwireController, IPPROTO_IPV6_ENCAP, WG_INTERFACE_PREFIX};
 
 /// Darwin `utun` 4-byte BSD AF header family constants (`sys/socket.h`).
 pub const DARWIN_AF_INET: u32 = 2;
@@ -80,7 +80,7 @@ impl UserspaceWgTunnel {
         psk: [u8; 32],
     ) -> FabricResult<Self> {
         let iface = iface_name.into();
-        if !iface.starts_with("wg-") {
+        if !iface.starts_with(WG_INTERFACE_PREFIX) {
             return Err(FabricError::InvalidState(format!(
                 "userspace tunnel interface '{iface}' must carry wg- prefix"
             )));

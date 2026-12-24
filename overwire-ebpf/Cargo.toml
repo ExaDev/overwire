@@ -1,0 +1,16 @@
+[package]
+name = "overwire-ebpf"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/ExaDev/overwire"
+description = "overwire eBPF programs (aya-ebpf, emitted from Rust; built by the overwire build script)"
+publish = false
+
+[dependencies]
+aya-ebpf = "0.3"
+overwire-common = { path = "../overwire-common" }
+
+[[bin]]
+name = "overwire-ebpf"
+path = "src/main.rs"

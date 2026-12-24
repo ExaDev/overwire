@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
-//! Which tunnel packets a host admits while a `wg_vip` moves, and under a `PeeringGrant`.
+//! Which tunnel packets a host admits while a `wg_vip` moves, and under a `PeeringGrant`. The rules for the filter in the kernel have to give the same answers.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
 
@@ -14,6 +15,7 @@ use fabric_traits::{FabricError, FabricResult, WgVipController};
 use overwire::{
     IngressPacket, OverwireController, TunnelAdmitVerdict, IPPROTO_IPV6_ENCAP, VIP_MOVED_WINDOW_MS,
 };
+use overwire_common::is_admitted;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -31,6 +33,7 @@ struct Bench {
     vm: Ipv6Addr,
     /// Address of a workload that no peer in these tests owns.
     client: Ipv6Addr,
+    now: Cell<u64>,
 }
 
 impl Bench {
@@ -69,6 +72,7 @@ impl Bench {
         controller.associate_vip(Self::ula(&controller, DEPARTING), vm)?;
         Ok(Self {
             client: controller.allocate_vip(FABRIC, EntityId([8; 32])),
+            now: Cell::new(MOVED_AT),
             controller,
             vm,
         })
@@ -91,10 +95,35 @@ impl Bench {
             inner_src_wg_vip: src,
             inner_dst_wg_vip: dst,
         };
-        self.controller.evaluate_ingress(&packet, 0)
+        let verdict = self.controller.evaluate_ingress(&packet, 0);
+        assert_eq!(
+            self.kernel_admits(0, outer, src, dst)?,
+            verdict.is_ok(),
+            "the kernel does not agree with {verdict:?}"
+        );
+        verdict
+    }
+
+    /// What the filter in the kernel does with rules made now, when the wall clock reads `wall`.
+    fn kernel_admits(
+        &self,
+        wall: u64,
+        outer: HostId,
+        src: Ipv6Addr,
+        dst: Ipv6Addr,
+    ) -> FabricResult<bool> {
+        let rules = self.controller.admission_rules(wall)?;
+        Ok(is_admitted(
+            Self::ula(&self.controller, outer).octets(),
+            src.octets(),
+            dst.octets(),
+            self.now.get() * 1_000_000,
+            |key| rules.get(key).copied(),
+        ))
     }
 
     fn at(&self, millis: u64) {
+        self.now.set(millis);
         self.controller
             .set_boot_time_for_test(Some(BootTime::from_millis(millis)));
     }
@@ -243,5 +272,35 @@ async fn a_peering_grant_admits_only_the_hosts_that_signed_it() -> TestResult {
         TunnelAdmitVerdict::PeeringGrantAccepted(peer_fabric)
     );
     assert!(bench.admit(BYSTANDER, bench.client, bench.vm).is_err());
+
+    // The grant ends by the wall clock, and the kernel looks at the boot clock.
+    let rules = bench.controller.admission_rules(40_000)?;
+    let ends_at = (MOVED_AT + 60_000) * 1_000_000;
+    let ula = Bench::ula(&bench.controller, THIRD).octets();
+    for (now_ns, expected) in [(ends_at - 1, true), (ends_at, false)] {
+        let (src, dst) = (bench.client.octets(), bench.vm.octets());
+        assert_eq!(
+            is_admitted(ula, src, dst, now_ns, |key| rules.get(key).copied()),
+            expected
+        );
+    }
+    assert!(!bench.kernel_admits(100_000, THIRD, bench.client, bench.vm)?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rules_made_during_a_window_end_with_it() -> TestResult {
+    let bench = Bench::new().await?;
+    bench.move_to(LOCAL, 2).await?;
+    let rules = bench.controller.admission_rules(0)?;
+    let ula = Bench::ula(&bench.controller, DEPARTING).octets();
+    let ends_at = (MOVED_AT + VIP_MOVED_WINDOW_MS) * 1_000_000;
+    for (now_ns, expected) in [(ends_at - 1, true), (ends_at, false)] {
+        let (src, dst) = (bench.client.octets(), bench.vm.octets());
+        assert_eq!(
+            is_admitted(ula, src, dst, now_ns, |key| rules.get(key).copied()),
+            expected
+        );
+    }
     Ok(())
 }

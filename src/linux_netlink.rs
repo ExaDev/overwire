@@ -9,6 +9,8 @@ use std::time::{Duration, SystemTime};
 use fabric_traits::{FabricError, FabricResult};
 use tokio::process::Command;
 
+use crate::ipam::WG_INTERFACE_PREFIX;
+
 pub const NLM_F_REQUEST: u16 = 0x0001;
 /// The message is one of several, which `NLMSG_DONE` ends.
 pub const NLM_F_MULTI: u16 = 0x0002;
@@ -305,7 +307,7 @@ pub fn build_wg_set_device_msg(
     seq: u32,
     cfg: &WgDeviceGenlConfig,
 ) -> FabricResult<Vec<u8>> {
-    if !cfg.ifname.starts_with("wg-") {
+    if !cfg.ifname.starts_with(WG_INTERFACE_PREFIX) {
         return Err(FabricError::InvalidState(format!(
             "WireGuard interface '{}' must carry 'wg-' prefix",
             cfg.ifname
@@ -699,7 +701,7 @@ pub async fn configure_linux_ip6tnl_tc_and_mptcp(
     tnl_iface: &str,
     inner_mtu: u16,
 ) -> FabricResult<()> {
-    if !wg_iface.starts_with("wg-") {
+    if !wg_iface.starts_with(WG_INTERFACE_PREFIX) {
         return Err(FabricError::InvalidState(
             "WireGuard interface must start with wg-".into(),
         ));

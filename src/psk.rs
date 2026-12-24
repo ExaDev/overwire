@@ -8,6 +8,8 @@ use fabric_schema::clock::BootTime;
 use fabric_schema::identity::HostId;
 use fabric_traits::{FabricError, FabricResult, PskProposal};
 
+use crate::ipam::WG_INTERFACE_PREFIX;
+
 /// Retry interval (`5 s`) and active-demand watchdog ceiling (`15 s`) on `CLOCK_BOOTTIME`.
 pub const PSK_RETRY_INTERVAL_MS: u64 = 5_000;
 pub const PSK_WATCHDOG_TIMEOUT_MS: u64 = 15_000;
@@ -92,7 +94,7 @@ impl PskCoordinator {
     /// Reject any attempt to transport OOB `PSK_*` messages over an encrypted `wg-*` interface
     /// (deadlock invariant: PSK must traverse physical underlays or blind relays outside `wg-*`).
     pub fn validate_oob_interface(iface: &str) -> FabricResult<()> {
-        if iface.starts_with("wg-") {
+        if iface.starts_with(WG_INTERFACE_PREFIX) {
             return Err(FabricError::InvalidState(format!(
                 "OOB PSK_* forbidden over WireGuard tunnel '{iface}' (would deadlock)"
             )));
