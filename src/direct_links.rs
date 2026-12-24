@@ -120,7 +120,9 @@ impl DirectLinkMonitor {
             .map(|path| path.underlay_id.clone())
             .filter(|known| !paths.iter().any(|path| path.underlay_id == *known))
             .collect();
-        let _ = lost;
+        for underlay_id in &lost {
+            self.controller.pull_underlay_0ms_drain(underlay_id)?;
+        }
         self.paths.send_if_modified(|known| {
             let changed = *known != paths;
             *known = paths;
@@ -162,10 +164,7 @@ impl DirectLinkMonitor {
 }
 
 fn from_here(paths: &[UnderlayPath], advertised: &PeerUnderlays) -> PeerUnderlays {
-    let underlays: Vec<UnderlayAddr> = {
-        let _ = paths;
-        advertised.underlays.clone()
-    };
+    let underlays: Vec<UnderlayAddr> = reachable_underlays(paths, &advertised.underlays);
     PeerUnderlays {
         peer: advertised.peer,
         underlays,
