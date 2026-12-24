@@ -52,8 +52,9 @@ struct PskSession {
 
 impl PskSession {
     fn is_stalled(&self, now: BootTime) -> bool {
-        let _ = (now, HANDSHAKE_STALLED_MS);
-        true
+        self.handshake.is_none_or(|handshake| {
+            now.saturating_sub_ms(handshake.completed_boot) > HANDSHAKE_STALLED_MS
+        })
     }
 
     /// Whether traffic has met a stalled handshake for [`PSK_WATCHDOG_TIMEOUT_MS`] and still does.
@@ -194,7 +195,7 @@ impl PskCoordinator {
             }
             if session.needs_resync(now_boot) {
                 let pause_ms = session.resync.map_or(PSK_WATCHDOG_TIMEOUT_MS, |last| {
-                    last.pause_ms.min(MAX_RESYNC_BACKOFF_MS)
+                    (2 * last.pause_ms).min(MAX_RESYNC_BACKOFF_MS)
                 });
                 session.resync = Some(Backoff {
                     pause_ms,
