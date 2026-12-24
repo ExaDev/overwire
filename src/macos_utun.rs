@@ -7,7 +7,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use fabric_traits::{FabricError, FabricResult};
 use tokio::net::UdpSocket;
 
-use crate::{OverwireController, IPPROTO_IPV6_ENCAP};
+use crate::{IngressPacket, OverwireController, IPPROTO_IPV6_ENCAP};
 
 /// Darwin `utun` 4-byte BSD AF header family constants (`sys/socket.h`).
 pub const DARWIN_AF_INET: u32 = 2;
@@ -299,10 +299,13 @@ impl UserspaceWgTunnel {
         let inner_dst = Ipv6Addr::from(dst_oct);
 
         ctrl.evaluate_ingress(
-            &self.iface_name,
-            IPPROTO_IPV6_ENCAP,
-            self.peer_ula,
-            inner_src,
+            &IngressPacket {
+                ingress_iface: &self.iface_name,
+                ip_proto: IPPROTO_IPV6_ENCAP,
+                outer_src_ula: self.peer_ula,
+                inner_src_wg_vip: inner_src,
+                inner_dst_wg_vip: inner_dst,
+            },
             now_ms,
         )?;
         Ok((inner_src, inner_dst, ip_bytes[40..].to_vec()))

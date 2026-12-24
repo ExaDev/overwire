@@ -1,0 +1,247 @@
+#![forbid(unsafe_code)]
+//! Which tunnel packets a host admits while a `wg_vip` moves, and under a `PeeringGrant`.
+
+use std::collections::BTreeMap;
+use std::net::Ipv6Addr;
+
+use ed25519_dalek::SigningKey;
+use fabric_schema::clock::BootTime;
+use fabric_schema::cose::{CoseSignEnvelope, PeeringGrant};
+use fabric_schema::identity::{
+    EndpointRecord, EndpointState, EntityId, FabricId, FaultDomainTuple, HostId, MemberId,
+};
+use fabric_traits::{FabricError, FabricResult, WgVipController};
+use overwire::{
+    IngressPacket, OverwireController, TunnelAdmitVerdict, IPPROTO_IPV6_ENCAP, VIP_MOVED_WINDOW_MS,
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const FABRIC: FabricId = FabricId([1; 5]);
+const LOCAL: HostId = HostId([1; 32]);
+const DEPARTING: HostId = HostId([2; 32]);
+const BYSTANDER: HostId = HostId([3; 32]);
+const THIRD: HostId = HostId([4; 32]);
+const VM: EntityId = EntityId([7; 32]);
+const MOVED_AT: u64 = 1_000;
+
+struct Bench {
+    controller: OverwireController,
+    /// Address of the virtual machine.
+    vm: Ipv6Addr,
+    /// Address of a workload that no peer in these tests owns.
+    client: Ipv6Addr,
+}
+
+impl Bench {
+    /// The virtual machine runs on [`DEPARTING`], and every other host has an endpoint ready for it.
+    async fn new() -> FabricResult<Self> {
+        let controller = OverwireController::new(FABRIC, LOCAL, "eth0");
+        controller.set_boot_time_for_test(Some(BootTime::from_millis(MOVED_AT)));
+        let vm = controller.allocate_vip(FABRIC, VM);
+        for host in [DEPARTING, BYSTANDER, THIRD] {
+            controller.bind_underlay_peer(host, "lan0", "wg-lan0", 1420, 1280)?;
+        }
+        for (host, state) in [
+            (DEPARTING, EndpointState::Active),
+            (LOCAL, EndpointState::Dormant),
+            (THIRD, EndpointState::Dormant),
+        ] {
+            let fault_domain = FaultDomainTuple {
+                site: "site".into(),
+                host: "example-host".into(),
+                rack_or_switch: None,
+                shared_domain_id: None,
+                asn: None,
+            };
+            controller
+                .bind_vip(EndpointRecord {
+                    wg_vip: vm.octets(),
+                    host_id: host,
+                    member_id: MemberId(host.0),
+                    weight: 1,
+                    state,
+                    epoch: 1,
+                    fault_domain,
+                })
+                .await?;
+        }
+        controller.associate_vip(Self::ula(&controller, DEPARTING), vm)?;
+        Ok(Self {
+            client: controller.allocate_vip(FABRIC, EntityId([8; 32])),
+            controller,
+            vm,
+        })
+    }
+
+    fn ula(controller: &OverwireController, host: HostId) -> Ipv6Addr {
+        controller.derive_ula_ip(FABRIC, host, "lan0")
+    }
+
+    fn admit(
+        &self,
+        outer: HostId,
+        src: Ipv6Addr,
+        dst: Ipv6Addr,
+    ) -> FabricResult<TunnelAdmitVerdict> {
+        let packet = IngressPacket {
+            ingress_iface: "wg-lan0",
+            ip_proto: IPPROTO_IPV6_ENCAP,
+            outer_src_ula: Self::ula(&self.controller, outer),
+            inner_src_wg_vip: src,
+            inner_dst_wg_vip: dst,
+        };
+        self.controller.evaluate_ingress(&packet, 0)
+    }
+
+    fn at(&self, millis: u64) {
+        self.controller
+            .set_boot_time_for_test(Some(BootTime::from_millis(millis)));
+    }
+
+    async fn move_to(&self, host: HostId, epoch: u64) -> FabricResult<()> {
+        self.controller.handoff_vip(VM, host, epoch).await?;
+        self.controller.notify_vip_moved(VM, self.vm).await
+    }
+}
+
+#[tokio::test]
+async fn only_the_departing_host_may_forward_and_only_to_the_address_that_moved() -> TestResult {
+    let bench = Bench::new().await?;
+    assert!(bench.admit(DEPARTING, bench.client, bench.vm).is_err());
+    bench.move_to(LOCAL, 2).await?;
+    assert_eq!(
+        bench.admit(DEPARTING, bench.client, bench.vm)?,
+        TunnelAdmitVerdict::HairpinVipMoved(LOCAL)
+    );
+    // Another host says it forwards for the same address.
+    assert!(bench.admit(BYSTANDER, bench.client, bench.vm).is_err());
+    // The departing host forwards to another address.
+    assert!(bench.admit(DEPARTING, bench.client, bench.client).is_err());
+    // The address that moved is the source and not the destination.
+    assert!(bench.admit(BYSTANDER, bench.vm, bench.client).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_window_ends_and_announcing_the_move_again_does_not_extend_it() -> TestResult {
+    let bench = Bench::new().await?;
+    bench.move_to(LOCAL, 2).await?;
+    bench.at(MOVED_AT + VIP_MOVED_WINDOW_MS - 1);
+    assert!(bench.admit(DEPARTING, bench.client, bench.vm).is_ok());
+    bench.move_to(LOCAL, 2).await?;
+    bench.at(MOVED_AT + VIP_MOVED_WINDOW_MS);
+    assert!(bench.admit(DEPARTING, bench.client, bench.vm).is_err());
+    bench.move_to(LOCAL, 2).await?;
+    assert!(bench.admit(DEPARTING, bench.client, bench.vm).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_address_moves_with_the_machine() -> TestResult {
+    let bench = Bench::new().await?;
+    assert_eq!(
+        bench.admit(DEPARTING, bench.vm, bench.client)?,
+        TunnelAdmitVerdict::DirectSrcMatch
+    );
+    bench.move_to(THIRD, 2).await?;
+    assert_eq!(
+        bench.admit(THIRD, bench.vm, bench.client)?,
+        TunnelAdmitVerdict::DirectSrcMatch
+    );
+    assert!(bench.admit(DEPARTING, bench.vm, bench.client).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chain_of_moves_leads_to_the_last_host() -> TestResult {
+    let bench = Bench::new().await?;
+    bench.move_to(THIRD, 2).await?;
+    bench.move_to(LOCAL, 3).await?;
+    for host in [DEPARTING, THIRD] {
+        assert_eq!(
+            bench.admit(host, bench.client, bench.vm)?,
+            TunnelAdmitVerdict::HairpinVipMoved(LOCAL)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_late_or_unfounded_move_is_refused() -> TestResult {
+    let bench = Bench::new().await?;
+    let unannounced = bench.controller.notify_vip_moved(VM, bench.vm).await;
+    assert!(
+        matches!(unannounced, Err(FabricError::NotFound(_))),
+        "{unannounced:?}"
+    );
+    let nowhere = bench.controller.handoff_vip(VM, BYSTANDER, 2).await;
+    assert!(
+        matches!(nowhere, Err(FabricError::NotFound(_))),
+        "{nowhere:?}"
+    );
+    bench.move_to(LOCAL, 5).await?;
+    for (host, epoch) in [(THIRD, 4), (THIRD, 5), (LOCAL, 4)] {
+        let late = bench.controller.handoff_vip(VM, host, epoch).await;
+        assert!(
+            matches!(late, Err(FabricError::InvalidState(_))),
+            "{epoch}: {late:?}"
+        );
+    }
+    let other = bench.controller.notify_vip_moved(VM, bench.client).await;
+    assert!(matches!(other, Err(FabricError::Denied(_))), "{other:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_host_may_own_many_addresses() -> TestResult {
+    let bench = Bench::new().await?;
+    let ula = Bench::ula(&bench.controller, DEPARTING);
+    bench.controller.associate_vip(ula, bench.client)?;
+    for src in [bench.vm, bench.client] {
+        assert_eq!(
+            bench.admit(DEPARTING, src, bench.vm)?,
+            TunnelAdmitVerdict::DirectSrcMatch
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_peering_grant_admits_only_the_hosts_that_signed_it() -> TestResult {
+    let bench = Bench::new().await?;
+    let keys = [
+        (LOCAL, SigningKey::from_bytes(&[7; 32])),
+        (THIRD, SigningKey::from_bytes(&[8; 32])),
+    ];
+    let verifying: BTreeMap<_, _> = keys
+        .iter()
+        .map(|(host, key)| (*host, key.verifying_key()))
+        .collect();
+    let peer_fabric = FabricId([2; 5]);
+    let grant = PeeringGrant {
+        grant_id: [3; 16],
+        peering_hop: 0,
+        issuer_fabric_id: FABRIC,
+        peer_fabric_id: peer_fabric,
+        residency_allow: vec!["region".into()],
+        bilateral_wg_vip: bench.client.octets(),
+        expires_at_ms: 100_000,
+    };
+    let signers = [(LOCAL, &keys[0].1), (THIRD, &keys[1].1)];
+    let envelope = CoseSignEnvelope::sign_ed25519_multi(
+        &signers,
+        Some("application/fabric-peering-grant+cbor"),
+        minicbor::to_vec(&grant)?,
+        b"fabric-peering",
+    )?;
+    bench
+        .controller
+        .install_peering_grant(&envelope, &verifying, &[LOCAL, THIRD], 0)?;
+    assert_eq!(
+        bench.admit(THIRD, bench.client, bench.vm)?,
+        TunnelAdmitVerdict::PeeringGrantAccepted(peer_fabric)
+    );
+    assert!(bench.admit(BYSTANDER, bench.client, bench.vm).is_err());
+    Ok(())
+}

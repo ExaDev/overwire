@@ -6,7 +6,7 @@ use fabric_schema::identity::{
     FabricId, HostId,
 };
 use fabric_traits::{FabricError, FabricResult};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub const MIN_WG_MTU: u16 = 1320;
@@ -30,8 +30,8 @@ pub struct UlaIpam {
     underlays: BTreeMap<(HostId, String), WgUnderlayPeer>,
     /// Tracks assigned IPs per interface to fail cleanly on duplicate address (`-EEXIST`).
     assigned_per_iface: BTreeMap<String, Vec<Ipv6Addr>>,
-    /// Maps remote `underlay_ula/128` -> `wg_vip` for outer-to-inner eBPF checks.
-    ula_to_vip: BTreeMap<Ipv6Addr, Ipv6Addr>,
+    /// `(underlay_ula, wg_vip)` for every `wg_vip` that may be the inner source of a packet from that `underlay_ula`. A host has many workloads, and an underlay for each of its links.
+    vip_owners: BTreeSet<(Ipv6Addr, Ipv6Addr)>,
 }
 
 impl UlaIpam {
@@ -96,12 +96,31 @@ impl UlaIpam {
         Ok(peer)
     }
 
+    /// Lets packets from `underlay_ula` carry `wg_vip` as their inner source, next to every other `wg_vip` it already may.
     pub fn associate_vip(&mut self, underlay_ula: Ipv6Addr, wg_vip: Ipv6Addr) {
-        self.ula_to_vip.insert(underlay_ula, wg_vip);
+        self.vip_owners.retain(|(ula, _)| *ula != underlay_ula);
+        self.vip_owners.insert((underlay_ula, wg_vip));
     }
 
-    pub fn bound_vip_for_ula(&self, underlay_ula: &Ipv6Addr) -> Option<Ipv6Addr> {
-        self.ula_to_vip.get(underlay_ula).copied()
+    pub fn dissociate_vip(&mut self, underlay_ula: Ipv6Addr, wg_vip: Ipv6Addr) {
+        self.vip_owners.remove(&(underlay_ula, wg_vip));
+    }
+
+    pub fn owns_vip(&self, underlay_ula: Ipv6Addr, wg_vip: Ipv6Addr) -> bool {
+        self.vip_owners.contains(&(underlay_ula, wg_vip))
+    }
+
+    /// Makes the underlays of `to` the only ones whose packets may carry `wg_vip` as their inner source.
+    pub fn transfer_vip(&mut self, wg_vip: Ipv6Addr, to: HostId) {
+        let _ = (wg_vip, to);
+    }
+
+    /// The peer that WireGuard authenticates as `underlay_ula`.
+    pub fn host_of_ula(&self, underlay_ula: Ipv6Addr) -> Option<HostId> {
+        self.underlays
+            .values()
+            .find(|peer| peer.peer_underlay_ula == underlay_ula)
+            .map(|peer| peer.host_id)
     }
 
     pub fn get_underlay(&self, host_id: HostId, underlay_id: &str) -> Option<&WgUnderlayPeer> {

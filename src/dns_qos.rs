@@ -22,6 +22,15 @@ pub struct BlindRelayNode {
     pub endpoint_addr: String,
 }
 
+/// A `wg_vip` that went from the hosts that served it to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VipMove {
+    pub from: Vec<HostId>,
+    pub to: HostId,
+    pub epoch: u64,
+    announced: bool,
+}
+
 /// Manages `.fabric.internal` DNS records, HRW dormant wakes, and `residency_allow` blind relays.
 #[derive(Debug, Default)]
 pub struct FabricServiceDirectory {
@@ -29,6 +38,8 @@ pub struct FabricServiceDirectory {
     endpoints_by_vip: BTreeMap<[u8; 16], Vec<EndpointRecord>>,
     /// Indexed by `entity_id` -> active/bound `wg_vip`.
     entity_vips: BTreeMap<EntityId, Ipv6Addr>,
+    /// The newest handoff of each entity.
+    last_moves: BTreeMap<EntityId, VipMove>,
     /// DNS hostname (e.g. `api.prod.fabric.internal`) -> `EntityId`.
     dns_names: BTreeMap<String, EntityId>,
     /// Stable external IPv4 CIDR egress routes (`cidr_v4/prefix -> via_host`).
@@ -54,20 +65,27 @@ impl FabricServiceDirectory {
         }
     }
 
+    /// Moves the `wg_vip` of `entity_id` to `dst_host`: that endpoint becomes active, and the ones that were active drain. Repeating the last handoff changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the entity has no `wg_vip` or `dst_host` no endpoint for it, and `InvalidState` when `new_epoch` is not above every epoch known for the `wg_vip`, so a message that arrives late cannot undo a newer move.
     pub fn handoff_vip(
         &mut self,
         entity_id: EntityId,
         dst_host: HostId,
         new_epoch: u64,
     ) -> FabricResult<()> {
-        let vip = *self
-            .entity_vips
-            .get(&entity_id)
-            .ok_or_else(|| FabricError::NotFound("entity_id has no allocated wg_vip".into()))?;
+        let vip = self.vip_of(entity_id)?;
         let list = self
             .endpoints_by_vip
             .get_mut(&vip.octets())
             .ok_or_else(|| FabricError::NotFound("endpoint list absent".into()))?;
+        let last = self.last_moves.get(&entity_id);
+        if last.is_some_and(|last| last.to == dst_host && last.epoch == new_epoch) {
+            return Ok(());
+        }
+        let mut from = Vec::new();
         for rec in list.iter_mut() {
             if rec.host_id == dst_host {
                 rec.state = EndpointState::Active;
@@ -75,9 +93,50 @@ impl FabricServiceDirectory {
             } else if rec.state == EndpointState::Active {
                 rec.state = EndpointState::Draining;
                 rec.epoch = new_epoch;
+                from.push(rec.host_id);
             }
         }
+        self.last_moves.insert(
+            entity_id,
+            VipMove {
+                from,
+                to: dst_host,
+                epoch: new_epoch,
+                announced: false,
+            },
+        );
         Ok(())
+    }
+
+    /// The last handoff of `entity_id` when nobody asked for it before, and `None` when it was already announced.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the entity has no `wg_vip` or never moved, and `Denied` when `wg_vip` is not the one it has.
+    pub fn announce_move(
+        &mut self,
+        entity_id: EntityId,
+        wg_vip: Ipv6Addr,
+    ) -> FabricResult<Option<VipMove>> {
+        let bound = self.vip_of(entity_id)?;
+        if bound != wg_vip {
+            return Err(FabricError::Denied(format!(
+                "VIP-Moved names {wg_vip}, but the entity has {bound}"
+            )));
+        }
+        let last = self
+            .last_moves
+            .get_mut(&entity_id)
+            .ok_or_else(|| FabricError::NotFound(format!("{wg_vip} was never handed off")))?;
+        let announced = std::mem::replace(&mut last.announced, false);
+        Ok((!announced).then(|| last.clone()))
+    }
+
+    pub fn vip_of(&self, entity_id: EntityId) -> FabricResult<Ipv6Addr> {
+        self.entity_vips
+            .get(&entity_id)
+            .copied()
+            .ok_or_else(|| FabricError::NotFound("entity_id has no allocated wg_vip".into()))
     }
 
     /// Deterministically wake a dormant service on exactly one host via `HRW(wg_vip, epoch)`.

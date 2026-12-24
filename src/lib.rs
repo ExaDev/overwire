@@ -16,6 +16,7 @@ pub mod prober;
 pub mod psk;
 pub mod tunnel;
 pub mod underlay;
+pub mod vip;
 #[cfg(unix)]
 pub mod vz_bridge;
 
@@ -40,12 +41,13 @@ pub use psk::{
     PSK_WATCHDOG_TIMEOUT_MS,
 };
 pub use tunnel::{
-    Ip6TnlExternalConfig, MptcpPathManager, MptcpSubflowPath, TunnelAdmitVerdict,
+    IngressPacket, Ip6TnlExternalConfig, MptcpPathManager, MptcpSubflowPath, TunnelAdmitVerdict,
     TunnelPolicyTable, IPPROTO_IPV6_ENCAP,
 };
 pub use underlay::{
     advertised_underlays, classify_underlay_path, reachable_underlays, UnderlayAddr, UnderlayTier,
 };
+pub use vip::{derive_vm_vip, VipMovedRecord, VipOwners, VIP_MOVED_WINDOW_MS};
 
 /// Crate contract revision aligned with Milestone M2 (`Spike S5` complete).
 pub const CONTRACT_REVISION: &str = "m2-overwire-s5";
@@ -129,7 +131,7 @@ impl OverwireController {
             .bind_underlay_peer(fabric_id, host_id, underlay_id, wg_iface, wg_mtu, inner_mtu)
     }
 
-    /// Associate a remote `underlay_ula` with its permitted source `wg_vip` for `ip6tnl` admission.
+    /// Associate a remote `underlay_ula` with one more permitted source `wg_vip` for `ip6tnl` admission. [`WgVipController::handoff_vip`] moves the association along with the `wg_vip`.
     pub fn associate_vip(&self, underlay_ula: Ipv6Addr, wg_vip: Ipv6Addr) -> FabricResult<()> {
         let mut guard = self
             .inner
@@ -181,27 +183,20 @@ impl OverwireController {
             .install_peering_grant(env, keys, required_signers, now_ms)
     }
 
-    /// Evaluate `ip6tnl external` packet admission simulating `bpf_skb_get_tunnel_key()`.
+    /// Evaluate `ip6tnl external` packet admission as [`TunnelPolicyTable::evaluate_ingress`] does, with `now_ms` as the wall clock that a `PeeringGrant` expires by.
     pub fn evaluate_ingress(
         &self,
-        ingress_iface: &str,
-        ip_proto: u8,
-        outer_src_ula: Ipv6Addr,
-        inner_src_wg_vip: Ipv6Addr,
+        packet: &IngressPacket<'_>,
         now_ms: u64,
     ) -> FabricResult<TunnelAdmitVerdict> {
         let guard = self
             .inner
             .lock()
             .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
-        guard.tunnel.evaluate_ingress(
-            &guard.ipam,
-            ingress_iface,
-            ip_proto,
-            outer_src_ula,
-            inner_src_wg_vip,
-            now_ms,
-        )
+        let now_boot = Self::current_boot_time(&guard);
+        guard
+            .tunnel
+            .evaluate_ingress(&guard.ipam, packet, now_ms, now_boot)
     }
 
     /// Add an `MPTCP_PM_TYPE_USERSPACE` subflow path (`ADD_ADDR`) guarding against `-EEXIST`.
@@ -371,9 +366,13 @@ impl WgVipController for OverwireController {
             .inner
             .lock()
             .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
-        guard.directory.handoff_vip(entity_id, dst_host, epoch)
+        let wg_vip = guard.directory.vip_of(entity_id)?;
+        guard.directory.handoff_vip(entity_id, dst_host, epoch)?;
+        guard.ipam.transfer_vip(wg_vip, dst_host);
+        Ok(())
     }
 
+    /// Lets the hosts that `dst_wg_vip`, the address of `entity_id`, just left forward packets for it to the new owner, for [`VIP_MOVED_WINDOW_MS`]. The move itself comes from [`WgVipController::handoff_vip`], which has to be called first, and announcing it again does not make the window longer.
     async fn notify_vip_moved(
         &self,
         entity_id: EntityId,
@@ -383,8 +382,15 @@ impl WgVipController for OverwireController {
             .inner
             .lock()
             .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
-        let old_vip = UlaIpam::compute_vip(guard.fabric_id, entity_id);
-        guard.tunnel.record_vip_moved(old_vip, dst_wg_vip);
+        let Some(moved) = guard.directory.announce_move(entity_id, dst_wg_vip)? else {
+            return Ok(());
+        };
+        let now = Self::current_boot_time(&guard);
+        for from in moved.from {
+            guard
+                .tunnel
+                .record_vip_moved(dst_wg_vip, from, moved.to, now);
+        }
         Ok(())
     }
 
