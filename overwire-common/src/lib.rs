@@ -60,8 +60,43 @@ unsafe impl aya::Pod for AdmitKey {}
 /// `read` returns four bytes at an offset from the start of the IP header. A packet whose headers end early, or that has more than [`MAX_EXTENSION_HEADERS`] extension headers, may not go on.
 #[inline(always)]
 pub fn is_untunnelled(ether_type: u16, read: impl Fn(u32) -> Option<[u8; 4]>) -> bool {
-    let _ = (ether_type, read(IPV6_NEXT_HEADER_WORD));
-    true
+    match ether_type {
+        ETH_P_IP => {
+            matches!(read(IPV4_PROTOCOL_WORD), Some([_, protocol, _, _]) if protocol != IPPROTO_IPV6)
+        }
+        ETH_P_IPV6 => is_untunnelled_ipv6(read).unwrap_or(false),
+        _ => true,
+    }
+}
+
+/// `None` when the headers end early or do not end.
+#[inline(always)]
+fn is_untunnelled_ipv6(read: impl Fn(u32) -> Option<[u8; 4]>) -> Option<bool> {
+    let [_, _, mut header, _] = read(IPV6_NEXT_HEADER_WORD)?;
+    let mut offset = IPV6_HEADER_LEN;
+    for _ in 0..=MAX_EXTENSION_HEADERS {
+        if header == IPPROTO_IPV6 {
+            return Some(false);
+        }
+        if !matches!(
+            header,
+            IPPROTO_HOPOPTS | IPPROTO_ROUTING | IPPROTO_FRAGMENT | IPPROTO_AH | IPPROTO_DSTOPTS
+        ) {
+            return Some(true);
+        }
+        let [next, length, high, low] = read(offset)?;
+        offset += match header {
+            // Only the first fragment holds what comes after its header, and it is dropped by itself when that is an IPv6 packet.
+            IPPROTO_FRAGMENT if u16::from_be_bytes([high, low]) & FRAGMENT_OFFSET_MASK != 0 => {
+                return Some(next != IPPROTO_IPV6);
+            }
+            IPPROTO_FRAGMENT => 8,
+            IPPROTO_AH => (u32::from(length) + 2) * 4,
+            _ => (u32::from(length) + 1) * 8,
+        };
+        header = next;
+    }
+    None
 }
 
 /// Whether the tunnel lets in a packet from `src` to `dst` that came from the tunnel address `outer`, at `now_ns` nanoseconds of `CLOCK_BOOTTIME`. `expiry` looks up a rule in the [`ADMIT_MAP`].
