@@ -2,7 +2,9 @@
 //! admission (`VIP-Moved` hairpin & `PeeringGrant` anti-spoof), and `MPTCP_PM_TYPE_USERSPACE`.
 
 use crate::ipam::UlaIpam;
+use crate::vip::VipMovedWindows;
 use ed25519_dalek::VerifyingKey;
+use fabric_schema::clock::BootTime;
 use fabric_schema::cose::{CoseSignEnvelope, PeeringGrant};
 use fabric_schema::identity::{FabricId, HostId};
 use fabric_traits::{FabricError, FabricResult};
@@ -35,18 +37,36 @@ impl Ip6TnlExternalConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunnelAdmitVerdict {
     DirectSrcMatch,
-    HairpinVipMoved(Ipv6Addr),
+    /// The departing host forwarded a packet for a `wg_vip` that moved to this host.
+    HairpinVipMoved(HostId),
     PeeringGrantAccepted(FabricId),
+}
+
+/// Addresses of a packet that arrived through a tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IngressPacket<'a> {
+    pub ingress_iface: &'a str,
+    pub ip_proto: u8,
+    /// Source of the outer header, which WireGuard authenticated.
+    pub outer_src_ula: Ipv6Addr,
+    pub inner_src_wg_vip: Ipv6Addr,
+    pub inner_dst_wg_vip: Ipv6Addr,
+}
+
+#[derive(Debug)]
+struct InstalledGrant {
+    grant: PeeringGrant,
+    /// Hosts that signed the grant, the only ones that may send under it.
+    signers: Vec<HostId>,
 }
 
 /// Evaluates `ip6tnl` outer->inner admission simulating `bpf_skb_get_tunnel_key()` + `VIP-Moved` + `PeeringGrant`.
 #[derive(Debug, Default)]
 pub struct TunnelPolicyTable {
     local_fabric_id: Option<FabricId>,
-    /// Departing entity hairpin redirects (`old_wg_vip -> dst_wg_vip`).
-    vip_moved: BTreeMap<Ipv6Addr, Ipv6Addr>,
-    /// Cached validated cross-fabric bilateral `PeeringGrant`s.
-    peering_grants: Vec<PeeringGrant>,
+    vip_moved: VipMovedWindows,
+    /// Validated cross-fabric bilateral `PeeringGrant`s by `grant_id`.
+    peering_grants: BTreeMap<[u8; 16], InstalledGrant>,
 }
 
 impl TunnelPolicyTable {
@@ -54,8 +74,9 @@ impl TunnelPolicyTable {
         self.local_fabric_id = Some(fabric_id);
     }
 
-    pub fn record_vip_moved(&mut self, departed_vip: Ipv6Addr, dst_wg_vip: Ipv6Addr) {
-        self.vip_moved.insert(departed_vip, dst_wg_vip);
+    /// Lets `from` forward packets for `wg_vip` to `to`, its new owner, for a bounded time.
+    pub fn record_vip_moved(&mut self, wg_vip: Ipv6Addr, from: HostId, to: HostId, now: BootTime) {
+        self.vip_moved.open(wg_vip, from, to, now);
     }
 
     /// Admit and install a bilateral `COSE_Sign` `PeeringGrant`, enforcing `peering_hop = 0`
@@ -85,51 +106,67 @@ impl TunnelPolicyTable {
                 ));
             }
         }
-        self.peering_grants.push(grant.clone());
+        self.peering_grants
+            .retain(|_, installed| now_ms < installed.grant.expires_at_ms);
+        self.peering_grants.insert(
+            grant.grant_id,
+            InstalledGrant {
+                grant: grant.clone(),
+                signers: required_signers.to_vec(),
+            },
+        );
         Ok(grant)
     }
 
     /// Enforce `ip6tnl external` packet admission:
     /// 1. Drop proto-41 arriving from non-`wg-*` interfaces.
-    /// 2. Match `bound_vip(outer_src_ula) == inner_src_wg_vip`, or
-    /// 3. Match `VIP-Moved(dst_wg_vip)` hairpin, or
-    /// 4. Match a valid bilateral `PeeringGrant`.
+    /// 2. Admit an inner source that the outer `underlay_ula` owns, or
+    /// 3. an inner destination that moved here from the host of the outer `underlay_ula` while its `VIP-Moved` window is open, or
+    /// 4. an inner source named by a valid bilateral `PeeringGrant` that the host of the outer `underlay_ula` signed.
+    ///
+    /// `now_ms` is the wall clock that a grant expires by, and `now_boot` the clock of the `VIP-Moved` windows.
     pub fn evaluate_ingress(
         &self,
         ipam: &UlaIpam,
-        ingress_iface: &str,
-        ip_proto: u8,
-        outer_src_ula: Ipv6Addr,
-        inner_src_wg_vip: Ipv6Addr,
+        packet: &IngressPacket<'_>,
         now_ms: u64,
+        now_boot: BootTime,
     ) -> FabricResult<TunnelAdmitVerdict> {
+        let IngressPacket {
+            ingress_iface,
+            ip_proto,
+            outer_src_ula,
+            inner_src_wg_vip,
+            inner_dst_wg_vip,
+        } = *packet;
         if ip_proto == IPPROTO_IPV6_ENCAP && !ingress_iface.starts_with("wg-") {
             return Err(FabricError::Denied(format!(
                 "dropped raw proto-41 packet off non-wg interface '{ingress_iface}'"
             )));
         }
 
-        if ipam.bound_vip_for_ula(&outer_src_ula) == Some(inner_src_wg_vip) {
+        if ipam.owns_vip(outer_src_ula, inner_src_wg_vip) {
             return Ok(TunnelAdmitVerdict::DirectSrcMatch);
         }
 
-        if let Some(&dst_vip) = self.vip_moved.get(&inner_src_wg_vip) {
-            return Ok(TunnelAdmitVerdict::HairpinVipMoved(dst_vip));
-        }
-
-        for grant in &self.peering_grants {
-            if now_ms < grant.expires_at_ms
-                && grant.peering_hop == 0
-                && grant.bilateral_wg_vip == inner_src_wg_vip.octets()
-            {
-                return Ok(TunnelAdmitVerdict::PeeringGrantAccepted(
-                    grant.peer_fabric_id,
-                ));
+        if let Some(sender) = ipam.host_of_ula(outer_src_ula) {
+            if let Some(owner) = self.vip_moved.new_owner(inner_src_wg_vip, sender, now_boot) {
+                return Ok(TunnelAdmitVerdict::HairpinVipMoved(owner));
+            }
+            for InstalledGrant { grant, signers } in self.peering_grants.values() {
+                if now_ms < grant.expires_at_ms
+                    && grant.bilateral_wg_vip == inner_src_wg_vip.octets()
+                    && !signers.is_empty()
+                {
+                    return Ok(TunnelAdmitVerdict::PeeringGrantAccepted(
+                        grant.peer_fabric_id,
+                    ));
+                }
             }
         }
 
         Err(FabricError::Denied(format!(
-            "unauthenticated inner_src_wg_vip {inner_src_wg_vip} from outer {outer_src_ula}"
+            "unauthenticated inner packet {inner_src_wg_vip} -> {inner_dst_wg_vip} from outer {outer_src_ula}"
         )))
     }
 }

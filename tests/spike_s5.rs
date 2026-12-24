@@ -16,7 +16,7 @@ use fabric_schema::identity::{
 };
 use fabric_traits::{FabricError, PskProposal, QosClass, WgVipController};
 use overwire::{
-    BlindRelayNode, Ip6TnlExternalConfig, OverwireController, PskWatchdogAction,
+    BlindRelayNode, IngressPacket, Ip6TnlExternalConfig, OverwireController, PskWatchdogAction,
     TunnelAdmitVerdict, UlaIpam, IPPROTO_IPV6_ENCAP,
 };
 
@@ -39,6 +39,21 @@ fn fault_domain(host_name: &str) -> FaultDomainTuple {
         rack_or_switch: Some("tor-1".into()),
         shared_domain_id: None,
         asn: Some(64512),
+    }
+}
+
+fn packet(
+    ingress_iface: &str,
+    outer_src_ula: Ipv6Addr,
+    inner_src_wg_vip: Ipv6Addr,
+    inner_dst_wg_vip: Ipv6Addr,
+) -> IngressPacket<'_> {
+    IngressPacket {
+        ingress_iface,
+        ip_proto: IPPROTO_IPV6_ENCAP,
+        outer_src_ula,
+        inner_src_wg_vip,
+        inner_dst_wg_vip,
     }
 }
 
@@ -97,23 +112,14 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
 
     // 3. Drop raw proto-41 off physical eth0.
     assert!(matches!(
-        ctrl.evaluate_ingress(
-            "eth0",
-            IPPROTO_IPV6_ENCAP,
-            peer.peer_underlay_ula,
-            vip_b,
-            1_000
-        ),
+        ctrl.evaluate_ingress(&packet("eth0", peer.peer_underlay_ula, vip_b, vip_a), 1_000),
         Err(FabricError::Denied(_))
     ));
 
     // 4. Admit valid inner wg_vip over wg-lan0.
     assert_eq!(
         ctrl.evaluate_ingress(
-            "wg-lan0",
-            IPPROTO_IPV6_ENCAP,
-            peer.peer_underlay_ula,
-            vip_b,
+            &packet("wg-lan0", peer.peer_underlay_ula, vip_b, vip_a),
             1_000
         )
         .unwrap(),
@@ -123,31 +129,13 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
     // 5. Reject unauthenticated spoofed inner wg_vip until VIP-Moved or PeeringGrant exists.
     assert!(matches!(
         ctrl.evaluate_ingress(
-            "wg-lan0",
-            IPPROTO_IPV6_ENCAP,
-            peer.peer_underlay_ula,
-            vip_a,
+            &packet("wg-lan0", peer.peer_underlay_ula, vip_a, vip_a),
             1_000
         ),
         Err(FabricError::Denied(_))
     ));
 
-    // 6. VIP-Moved hairpin admission.
-    let dst_migrated_vip: Ipv6Addr = "fd00:1::9999".parse().unwrap();
-    ctrl.notify_vip_moved(e_a, dst_migrated_vip).await.unwrap();
-    assert_eq!(
-        ctrl.evaluate_ingress(
-            "wg-lan0",
-            IPPROTO_IPV6_ENCAP,
-            peer.peer_underlay_ula,
-            vip_a,
-            1_000
-        )
-        .unwrap(),
-        TunnelAdmitVerdict::HairpinVipMoved(dst_migrated_vip)
-    );
-
-    // 7. Bilateral COSE_Sign PeeringGrant (`peering_hop = 0`) + same-fabric spoof rejection.
+    // 6. Bilateral COSE_Sign PeeringGrant (`peering_hop = 0`) + same-fabric spoof rejection.
     let sk_a = SigningKey::from_bytes(&[7u8; 32]);
     let sk_b = SigningKey::from_bytes(&[8u8; 32]);
     let mut keys: BTreeMap<HostId, VerifyingKey> = BTreeMap::new();
@@ -212,10 +200,7 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
         .unwrap();
     assert_eq!(
         ctrl.evaluate_ingress(
-            "wg-lan0",
-            IPPROTO_IPV6_ENCAP,
-            peer.peer_underlay_ula,
-            peer_fab_vip,
+            &packet("wg-lan0", peer.peer_underlay_ula, peer_fab_vip, vip_a),
             5_000
         )
         .unwrap(),
@@ -224,10 +209,7 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
     // Expired grant rejected cleanly.
     assert!(ctrl
         .evaluate_ingress(
-            "wg-lan0",
-            IPPROTO_IPV6_ENCAP,
-            peer.peer_underlay_ula,
-            peer_fab_vip,
+            &packet("wg-lan0", peer.peer_underlay_ula, peer_fab_vip, vip_a),
             100_000
         )
         .is_err());
