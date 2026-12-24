@@ -85,6 +85,20 @@ impl FabricServiceDirectory {
         if last.is_some_and(|last| last.to == dst_host && last.epoch == new_epoch) {
             return Ok(());
         }
+        if !list.iter().any(|rec| rec.host_id == dst_host) {
+            return Err(FabricError::NotFound(format!(
+                "host {dst_host:?} has no endpoint for {vip}"
+            )));
+        }
+        if let Some(newer) = list
+            .iter()
+            .map(|rec| rec.epoch)
+            .find(|epoch| *epoch >= new_epoch)
+        {
+            return Err(FabricError::InvalidState(format!(
+                "handoff of {vip} at epoch {new_epoch} is stale, {newer} is known"
+            )));
+        }
         let mut from = Vec::new();
         for rec in list.iter_mut() {
             if rec.host_id == dst_host {
@@ -128,7 +142,7 @@ impl FabricServiceDirectory {
             .last_moves
             .get_mut(&entity_id)
             .ok_or_else(|| FabricError::NotFound(format!("{wg_vip} was never handed off")))?;
-        let announced = std::mem::replace(&mut last.announced, false);
+        let announced = std::mem::replace(&mut last.announced, true);
         Ok((!announced).then(|| last.clone()))
     }
 

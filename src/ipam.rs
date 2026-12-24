@@ -98,7 +98,6 @@ impl UlaIpam {
 
     /// Lets packets from `underlay_ula` carry `wg_vip` as their inner source, next to every other `wg_vip` it already may.
     pub fn associate_vip(&mut self, underlay_ula: Ipv6Addr, wg_vip: Ipv6Addr) {
-        self.vip_owners.retain(|(ula, _)| *ula != underlay_ula);
         self.vip_owners.insert((underlay_ula, wg_vip));
     }
 
@@ -112,7 +111,12 @@ impl UlaIpam {
 
     /// Makes the underlays of `to` the only ones whose packets may carry `wg_vip` as their inner source.
     pub fn transfer_vip(&mut self, wg_vip: Ipv6Addr, to: HostId) {
-        let _ = (wg_vip, to);
+        self.vip_owners.retain(|(_, owned)| *owned != wg_vip);
+        for ((host, _), peer) in &self.underlays {
+            if *host == to {
+                self.vip_owners.insert((peer.peer_underlay_ula, wg_vip));
+            }
+        }
     }
 
     /// The peer that WireGuard authenticates as `underlay_ula`.
