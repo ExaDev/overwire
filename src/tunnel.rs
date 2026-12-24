@@ -186,6 +186,15 @@ impl MptcpPathManager {
         Ok(id)
     }
 
+    /// `addr_id` of every subflow path that is not drained.
+    pub fn active_addr_ids(&self) -> Vec<u8> {
+        self.subflows
+            .values()
+            .filter(|path| path.active)
+            .map(|path| path.addr_id)
+            .collect()
+    }
+
     /// Execute `0 ms` failover when an underlay disappears (e.g. Thunderbolt unplug),
     /// returning remaining active subflow IDs without terminating the TCP/MPTCP connection.
     pub fn pull_underlay_0ms_drain(&mut self, lost_underlay_id: &str) -> Vec<u8> {

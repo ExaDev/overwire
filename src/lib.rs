@@ -5,12 +5,14 @@
 //!
 //! Instrumentation adheres strictly to the OpenTelemetry API boundary.
 
+pub mod direct_links;
 pub mod dns_qos;
 pub mod dns_server;
 pub mod ipam;
 pub mod linux_netlink;
 pub mod macos_utun;
 pub mod multipath;
+pub mod prober;
 pub mod psk;
 pub mod tunnel;
 pub mod underlay;
@@ -28,9 +30,11 @@ use fabric_schema::cose::{CoseSignEnvelope, PeeringGrant};
 use fabric_schema::identity::{EndpointRecord, EntityId, FabricId, HostId};
 use fabric_traits::{FabricError, FabricResult, PskProposal, QosClass, WgVipController};
 
+pub use direct_links::{DirectLinkMonitor, LinkdUnderlays};
 pub use dns_qos::{BlindRelayNode, DnsAnswer, FabricServiceDirectory, WfqQosShaper};
 pub use ipam::{UlaIpam, WgUnderlayPeer, MIN_INNER_MTU, MIN_WG_MTU};
 pub use multipath::{MultipathRouter, DIRECT_LINK_RTT};
+pub use prober::{DirectLinkProbe, DirectLinkProber, PeerUnderlays, ProbeOutcome, ProbeSession};
 pub use psk::{
     PskCoordinator, PskSessionState, PskWatchdogAction, PSK_RETRY_INTERVAL_MS,
     PSK_WATCHDOG_TIMEOUT_MS,
@@ -212,6 +216,15 @@ impl OverwireController {
             .lock()
             .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
         guard.mptcp.add_addr(underlay_id, local_ula, backup)
+    }
+
+    /// `addr_id` of every MPTCP subflow path that carries traffic.
+    pub fn active_mptcp_paths(&self) -> FabricResult<Vec<u8>> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
+        Ok(guard.mptcp.active_addr_ids())
     }
 
     /// Drain a lost underlay path at `0 ms` and promote remaining active subflows.
