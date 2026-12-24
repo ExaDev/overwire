@@ -30,7 +30,8 @@ pub struct VipMovedWindows {
 impl VipMovedWindows {
     /// Lets `from` forward packets for `wg_vip` to `to`, its new owner, for [`VIP_MOVED_WINDOW_MS`]. The hosts it left before lead to `to` as well from now on, for as long as their own windows last.
     pub fn open(&mut self, wg_vip: Ipv6Addr, from: HostId, to: HostId, now: BootTime) {
-        if self.open.len() == usize::MAX {
+        self.open.retain(|_, window| now < window.until);
+        if self.open.len() >= MAX_VIP_MOVED_WINDOWS {
             let oldest = self.open.iter().min_by_key(|(_, window)| window.until);
             if let Some(oldest) = oldest.map(|(key, _)| *key) {
                 self.open.remove(&oldest);
@@ -46,11 +47,10 @@ impl VipMovedWindows {
 
     /// The new owner of `wg_vip` while `from` may still forward packets for it.
     pub fn new_owner(&self, wg_vip: Ipv6Addr, from: HostId, now: BootTime) -> Option<HostId> {
-        let _ = (from, now);
         self.open
-            .iter()
-            .find(|((moved, _), _)| *moved == wg_vip)
-            .map(|(_, window)| window.to)
+            .get(&(wg_vip, from))
+            .filter(|window| now < window.until)
+            .map(|window| window.to)
     }
 }
 
@@ -91,7 +91,8 @@ impl VipOwners {
     /// Under an equal epoch the owner may describe itself again, and between two hosts the lower `host_id` wins, so that hosts agree whatever order the records reach them in.
     pub fn apply_vip_moved(&mut self, record: VipMovedRecord) -> bool {
         if let Some(held) = self.records.get(&record.vm_name) {
-            let newer = record.epoch > held.epoch || record.epoch == held.epoch;
+            let newer = record.epoch > held.epoch
+                || (record.epoch == held.epoch && record.owner_host_id <= held.owner_host_id);
             if !newer || record == *held {
                 return false;
             }

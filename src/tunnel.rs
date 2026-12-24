@@ -150,13 +150,13 @@ impl TunnelPolicyTable {
         }
 
         if let Some(sender) = ipam.host_of_ula(outer_src_ula) {
-            if let Some(owner) = self.vip_moved.new_owner(inner_src_wg_vip, sender, now_boot) {
+            if let Some(owner) = self.vip_moved.new_owner(inner_dst_wg_vip, sender, now_boot) {
                 return Ok(TunnelAdmitVerdict::HairpinVipMoved(owner));
             }
             for InstalledGrant { grant, signers } in self.peering_grants.values() {
                 if now_ms < grant.expires_at_ms
                     && grant.bilateral_wg_vip == inner_src_wg_vip.octets()
-                    && !signers.is_empty()
+                    && signers.contains(&sender)
                 {
                     return Ok(TunnelAdmitVerdict::PeeringGrantAccepted(
                         grant.peer_fabric_id,
