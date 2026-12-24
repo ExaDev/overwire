@@ -105,9 +105,14 @@ impl DirectLinkProber {
 
 /// Shortest round trip on one connection. Opening it is not timed, since the cryptography of the handshake takes longer than a direct link does.
 async fn measure(probe: &dyn DirectLinkProbe, peer: HostId, addr: &str) -> FabricResult<Duration> {
-    let sent = Instant::now();
-    probe.open(peer, addr).await?.round_trip().await?;
-    Ok(sent.elapsed())
+    let mut session = probe.open(peer, addr).await?;
+    let mut shortest = Duration::MAX;
+    for _ in 0..PROBE_ROUND_TRIPS {
+        let sent = Instant::now();
+        session.round_trip().await?;
+        shortest = shortest.min(sent.elapsed());
+    }
+    Ok(shortest)
 }
 
 fn poisoned<T>(_: std::sync::PoisonError<T>) -> FabricError {
