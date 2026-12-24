@@ -1,33 +1,68 @@
-//! The route table that a host gives to Layer 5 (`sockbridge`).
+//! The route table that a host gives to Layer 5 (`sockbridge`): its own replica of the listeners of each session, in front of the reservations of the control plane.
 
+use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use fabric_schema::identity::EntityId;
-use fabric_traits::{EndpointTuple, FabricResult, ListenerState, RouteTableSync};
+use fabric_schema::route::{ListenerContractVersion, ListenerReplica, ListenerUpdate};
+use fabric_traits::{
+    EndpointTuple, FabricError, FabricResult, ListenerState, LoopbackScope, RouteTableSync,
+};
+
+type Sessions = BTreeMap<[u8; 16], ListenerReplica>;
 
 /// Route table of one host.
+///
+/// A listener goes into the replica of this host without asking anyone, so a host that is cut off from the control plane still routes. Peers exchange the replies of [`RouteTableSync::replicate_listeners`]. A reservation needs the control plane, and is refused here as well when it overlaps a listener that this host knows of.
 #[derive(Clone)]
 pub struct HostRouteTable {
     reservations: Arc<dyn RouteTableSync>,
+    sessions: Arc<Mutex<Sessions>>,
 }
 
 impl fmt::Debug for HostRouteTable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HostRouteTable").finish_non_exhaustive()
+        f.debug_struct("HostRouteTable")
+            .field("sessions", &self.sessions)
+            .finish_non_exhaustive()
     }
 }
 
 impl HostRouteTable {
     /// `reservations` is the table of the control plane, which gives each address to one entity by quorum.
     pub fn new(reservations: Arc<dyn RouteTableSync>) -> Self {
-        Self { reservations }
+        Self {
+            reservations,
+            sessions: Arc::default(),
+        }
     }
 
-    /// Forgets the listeners of a session that has ended on every host.
-    pub fn end_session(&self, _: [u8; 16]) -> FabricResult<()> {
+    /// Forgets the listeners of a session that has ended on every host. Until then the withdrawn ones are kept too, so that an old copy does not bring them back.
+    pub fn end_session(&self, session_id: [u8; 16]) -> FabricResult<()> {
+        self.sessions()?.remove(&session_id);
         Ok(())
+    }
+
+    fn sessions(&self) -> FabricResult<MutexGuard<'_, Sessions>> {
+        self.sessions
+            .lock()
+            .map_err(|_| FabricError::InvalidState("route table lock poisoned".into()))
+    }
+
+    /// Whether another entity shares a listener over the mesh that overlaps `endpoint`. The entity that reserves an address is the one expected to listen on it.
+    fn is_listened_on(&self, entity_id: EntityId, endpoint: &EndpointTuple) -> FabricResult<bool> {
+        Ok(self
+            .sessions()?
+            .values()
+            .flat_map(ListenerReplica::records)
+            .any(|listener| {
+                listener.is_live()
+                    && listener.loopback_scope == LoopbackScope::MeshShared
+                    && listener.entity_id != entity_id
+                    && listener.endpoint.overlaps(endpoint)
+            }))
     }
 }
 
@@ -39,9 +74,32 @@ impl RouteTableSync for HostRouteTable {
         tuple: EndpointTuple,
         port_zero: bool,
     ) -> FabricResult<EndpointTuple> {
-        self.reservations
-            .publish_bind(entity_id, tuple, port_zero)
-            .await
+        // Reservations of ports that a listener here has. They stay until the end, so that the control plane gives another port each time.
+        let mut passed_over = Vec::new();
+        let reserved = loop {
+            match self
+                .reservations
+                .publish_bind(entity_id, tuple.clone(), port_zero)
+                .await
+            {
+                Ok(endpoint) if self.is_listened_on(entity_id, &endpoint)? => {
+                    let was_chosen = endpoint != tuple;
+                    passed_over.push(endpoint);
+                    if !was_chosen {
+                        break Err(FabricError::AddrInUse(format!(
+                            "another entity listens on {tuple:?}"
+                        )));
+                    }
+                }
+                other => break other,
+            }
+        };
+        for endpoint in passed_over {
+            self.reservations
+                .invalidate_rejected(entity_id, endpoint)
+                .await?;
+        }
+        reserved
     }
 
     async fn set_listen_refcount(&self, state: ListenerState) -> FabricResult<()> {
@@ -49,7 +107,21 @@ impl RouteTableSync for HostRouteTable {
     }
 
     async fn query_endpoint(&self, entity_id: EntityId) -> FabricResult<Vec<ListenerState>> {
-        self.reservations.query_endpoint(entity_id).await
+        let mut states = self.reservations.query_endpoint(entity_id).await?;
+        states.extend(
+            self.sessions()?
+                .values()
+                .flat_map(|session| session.routes().routed)
+                .filter(|listener| listener.entity_id == entity_id)
+                .map(|listener| ListenerState {
+                    entity_id,
+                    endpoint: listener.endpoint.clone(),
+                    listen_refcount: listener.listen_refcount,
+                    is_registered_listener: true,
+                    loopback_scope: listener.loopback_scope,
+                }),
+        );
+        Ok(states)
     }
 
     async fn invalidate_rejected(
@@ -60,5 +132,27 @@ impl RouteTableSync for HostRouteTable {
         self.reservations
             .invalidate_rejected(entity_id, endpoint)
             .await
+    }
+
+    async fn replicate_listeners(&self, update: ListenerUpdate) -> FabricResult<ListenerUpdate> {
+        let ListenerUpdate {
+            version: ListenerContractVersion::V1,
+            session_id,
+            listeners,
+        } = update;
+        let mut sessions = self.sessions()?;
+        if !listeners.is_empty() {
+            sessions.entry(session_id).or_default().join(listeners)?;
+        }
+        Ok(ListenerUpdate {
+            version: ListenerContractVersion::V1,
+            session_id,
+            listeners: sessions
+                .get(&session_id)
+                .into_iter()
+                .flat_map(ListenerReplica::records)
+                .cloned()
+                .collect(),
+        })
     }
 }
