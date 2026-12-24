@@ -131,13 +131,17 @@ pub fn build_query_packet(id: u16, fqdn: &str, qtype: u16) -> FabricResult<Vec<u
 /// Parse an incoming DNS query packet.
 pub fn parse_dns_query(packet: &[u8]) -> FabricResult<DnsQuery> {
     if packet.len() < 12 {
-        return Err(FabricError::InvalidState("DNS packet shorter than 12 bytes".into()));
+        return Err(FabricError::InvalidState(
+            "DNS packet shorter than 12 bytes".into(),
+        ));
     }
     let id = u16::from_be_bytes([packet[0], packet[1]]);
     let flags = u16::from_be_bytes([packet[2], packet[3]]);
     let qdcount = u16::from_be_bytes([packet[4], packet[5]]);
     if qdcount == 0 {
-        return Err(FabricError::InvalidState("DNS query missing question".into()));
+        return Err(FabricError::InvalidState(
+            "DNS query missing question".into(),
+        ));
     }
     let (qname, after_name) = decode_dns_name(packet, 12)?;
     if after_name + 4 > packet.len() {
@@ -248,7 +252,9 @@ pub fn parse_response_records(packet: &[u8]) -> FabricResult<ParsedDnsResponse> 
     for _ in 0..qdcount {
         let (_, end_name) = decode_dns_name(packet, cursor)?;
         if end_name + 4 > packet.len() {
-            return Err(FabricError::InvalidState("truncated response question".into()));
+            return Err(FabricError::InvalidState(
+                "truncated response question".into(),
+            ));
         }
         cursor = end_name + 4;
     }
@@ -263,7 +269,10 @@ pub fn parse_response_records(packet: &[u8]) -> FabricResult<ParsedDnsResponse> 
             return Err(FabricError::InvalidState("truncated RR header".into()));
         }
         let rtype = u16::from_be_bytes([packet[end_name], packet[end_name + 1]]);
-        let rdlen = usize::from(u16::from_be_bytes([packet[end_name + 8], packet[end_name + 9]]));
+        let rdlen = usize::from(u16::from_be_bytes([
+            packet[end_name + 8],
+            packet[end_name + 9],
+        ]));
         let rdata_start = end_name + 10;
         let rdata_end = rdata_start + rdlen;
         if rdata_end > packet.len() {
@@ -428,7 +437,10 @@ impl Drop for FabricInternalDnsServer {
     }
 }
 
-async fn handle_tcp_dns_conn(mut stream: TcpStream, ctrl: &OverwireController) -> std::io::Result<()> {
+async fn handle_tcp_dns_conn(
+    mut stream: TcpStream,
+    ctrl: &OverwireController,
+) -> std::io::Result<()> {
     let mut len_buf = [0u8; 2];
     if stream.read_exact(&mut len_buf).await.is_err() {
         return Ok(());

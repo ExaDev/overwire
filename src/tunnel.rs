@@ -122,7 +122,9 @@ impl TunnelPolicyTable {
                 && grant.peering_hop == 0
                 && grant.bilateral_wg_vip == inner_src_wg_vip.octets()
             {
-                return Ok(TunnelAdmitVerdict::PeeringGrantAccepted(grant.peer_fabric_id));
+                return Ok(TunnelAdmitVerdict::PeeringGrantAccepted(
+                    grant.peer_fabric_id,
+                ));
             }
         }
 
@@ -151,7 +153,12 @@ pub struct MptcpPathManager {
 
 impl MptcpPathManager {
     /// Register an underlay path (`ADD_ADDR`) assigning a unique non-colliding `addr_id`.
-    pub fn add_addr(&mut self, underlay_id: &str, local_ula: Ipv6Addr, backup: bool) -> FabricResult<u8> {
+    pub fn add_addr(
+        &mut self,
+        underlay_id: &str,
+        local_ula: Ipv6Addr,
+        backup: bool,
+    ) -> FabricResult<u8> {
         if let Some(existing) = self.subflows.get(underlay_id) {
             return Ok(existing.addr_id);
         }

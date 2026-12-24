@@ -16,8 +16,8 @@ use fabric_schema::identity::{
 };
 use fabric_traits::{FabricError, PskProposal, QosClass, WgVipController};
 use overwire::{
-    BlindRelayNode, IPPROTO_IPV6_ENCAP, Ip6TnlExternalConfig, OverwireController,
-    PskWatchdogAction, TunnelAdmitVerdict, UlaIpam,
+    BlindRelayNode, Ip6TnlExternalConfig, OverwireController, PskWatchdogAction,
+    TunnelAdmitVerdict, UlaIpam, IPPROTO_IPV6_ENCAP,
 };
 
 fn host(byte: u8) -> HostId {
@@ -54,26 +54,22 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
     let ctrl = OverwireController::new(fab_a, h_a, "eth0");
 
     // 1. Validate ip6tnl external config requires encaplimit_none + proper MTUs.
-    assert!(
-        Ip6TnlExternalConfig {
-            iface_name: "ip6tnl-fab".into(),
-            encaplimit_none: false,
-            wg_mtu: 1420,
-            inner_mtu: 1280,
-        }
-        .validate()
-        .is_err()
-    );
-    assert!(
-        Ip6TnlExternalConfig {
-            iface_name: "ip6tnl-fab".into(),
-            encaplimit_none: true,
-            wg_mtu: 1420,
-            inner_mtu: 1280,
-        }
-        .validate()
-        .is_ok()
-    );
+    assert!(Ip6TnlExternalConfig {
+        iface_name: "ip6tnl-fab".into(),
+        encaplimit_none: false,
+        wg_mtu: 1420,
+        inner_mtu: 1280,
+    }
+    .validate()
+    .is_err());
+    assert!(Ip6TnlExternalConfig {
+        iface_name: "ip6tnl-fab".into(),
+        encaplimit_none: true,
+        wg_mtu: 1420,
+        inner_mtu: 1280,
+    }
+    .validate()
+    .is_ok());
 
     // 2. Bind strict 1:1 wg-* underlay peer and reject non-wg-* / low-MTU bindings.
     assert!(matches!(
@@ -89,7 +85,10 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
         .bind_underlay_peer(h_b, "lan0", "wg-lan0", 1420, 1280)
         .expect("bind valid 1:1 wg-lan0 peer");
     assert_eq!(peer.prefix_len, 128);
-    assert_eq!(peer.peer_underlay_ula, ctrl.derive_ula_ip(fab_a, h_b, "lan0"));
+    assert_eq!(
+        peer.peer_underlay_ula,
+        ctrl.derive_ula_ip(fab_a, h_b, "lan0")
+    );
 
     // Associate remote underlay ULA -> remote entity wg_vip.
     let vip_b = ctrl.allocate_vip(fab_a, e_b);
@@ -98,20 +97,38 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
 
     // 3. Drop raw proto-41 off physical eth0.
     assert!(matches!(
-        ctrl.evaluate_ingress("eth0", IPPROTO_IPV6_ENCAP, peer.peer_underlay_ula, vip_b, 1_000),
+        ctrl.evaluate_ingress(
+            "eth0",
+            IPPROTO_IPV6_ENCAP,
+            peer.peer_underlay_ula,
+            vip_b,
+            1_000
+        ),
         Err(FabricError::Denied(_))
     ));
 
     // 4. Admit valid inner wg_vip over wg-lan0.
     assert_eq!(
-        ctrl.evaluate_ingress("wg-lan0", IPPROTO_IPV6_ENCAP, peer.peer_underlay_ula, vip_b, 1_000)
-            .unwrap(),
+        ctrl.evaluate_ingress(
+            "wg-lan0",
+            IPPROTO_IPV6_ENCAP,
+            peer.peer_underlay_ula,
+            vip_b,
+            1_000
+        )
+        .unwrap(),
         TunnelAdmitVerdict::DirectSrcMatch
     );
 
     // 5. Reject unauthenticated spoofed inner wg_vip until VIP-Moved or PeeringGrant exists.
     assert!(matches!(
-        ctrl.evaluate_ingress("wg-lan0", IPPROTO_IPV6_ENCAP, peer.peer_underlay_ula, vip_a, 1_000),
+        ctrl.evaluate_ingress(
+            "wg-lan0",
+            IPPROTO_IPV6_ENCAP,
+            peer.peer_underlay_ula,
+            vip_a,
+            1_000
+        ),
         Err(FabricError::Denied(_))
     ));
 
@@ -119,8 +136,14 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
     let dst_migrated_vip: Ipv6Addr = "fd00:1::9999".parse().unwrap();
     ctrl.notify_vip_moved(e_a, dst_migrated_vip).await.unwrap();
     assert_eq!(
-        ctrl.evaluate_ingress("wg-lan0", IPPROTO_IPV6_ENCAP, peer.peer_underlay_ula, vip_a, 1_000)
-            .unwrap(),
+        ctrl.evaluate_ingress(
+            "wg-lan0",
+            IPPROTO_IPV6_ENCAP,
+            peer.peer_underlay_ula,
+            vip_a,
+            1_000
+        )
+        .unwrap(),
         TunnelAdmitVerdict::HairpinVipMoved(dst_migrated_vip)
     );
 
@@ -170,7 +193,9 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
         expires_at_ms: 100_000,
     };
     let hop_env = sign_grant(&hop_grant);
-    assert!(ctrl.install_peering_grant(&hop_env, &keys, &[h_a, h_b], 1_000).is_err());
+    assert!(ctrl
+        .install_peering_grant(&hop_env, &keys, &[h_a, h_b], 1_000)
+        .is_err());
 
     // Valid bilateral grant accepted & opens tunnel admission for `peer_fab_vip`.
     let valid_grant = PeeringGrant {
@@ -197,16 +222,15 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
         TunnelAdmitVerdict::PeeringGrantAccepted(fab_b)
     );
     // Expired grant rejected cleanly.
-    assert!(
-        ctrl.evaluate_ingress(
+    assert!(ctrl
+        .evaluate_ingress(
             "wg-lan0",
             IPPROTO_IPV6_ENCAP,
             peer.peer_underlay_ula,
             peer_fab_vip,
             100_000
         )
-        .is_err()
-    );
+        .is_err());
 }
 
 #[test]
@@ -267,11 +291,16 @@ async fn spike_s5_oob_psk_rotation_and_clock_boottime_watchdog() {
     ctrl_small.propose_psk(prop.clone()).await.unwrap();
 
     // At +4_999 ms -> no watchdog action yet.
-    assert!(ctrl_small.poll_psk_watchdog(BootTime::from_millis(5_999)).unwrap().is_empty());
+    assert!(ctrl_small
+        .poll_psk_watchdog(BootTime::from_millis(5_999))
+        .unwrap()
+        .is_empty());
 
     // At +5_000 ms -> RetryProposal.
     assert_eq!(
-        ctrl_small.poll_psk_watchdog(BootTime::from_millis(6_000)).unwrap(),
+        ctrl_small
+            .poll_psk_watchdog(BootTime::from_millis(6_000))
+            .unwrap(),
         vec![PskWatchdogAction::RetryProposal {
             peer_id: h_large,
             psk_epoch: 1,
@@ -280,7 +309,9 @@ async fn spike_s5_oob_psk_rotation_and_clock_boottime_watchdog() {
 
     // At +15_000 ms without ack -> EmitPskResyncReq watchdog trigger!
     assert_eq!(
-        ctrl_small.poll_psk_watchdog(BootTime::from_millis(16_000)).unwrap(),
+        ctrl_small
+            .poll_psk_watchdog(BootTime::from_millis(16_000))
+            .unwrap(),
         vec![PskWatchdogAction::EmitPskResyncReq {
             peer_id: h_large,
             psk_epoch: 1,
@@ -289,7 +320,10 @@ async fn spike_s5_oob_psk_rotation_and_clock_boottime_watchdog() {
 
     // OOB ack clears pending demand.
     ctrl_small.ack_psk(h_large, [0x5A; 16], 1).await.unwrap();
-    assert!(ctrl_small.poll_psk_watchdog(BootTime::from_millis(30_000)).unwrap().is_empty());
+    assert!(ctrl_small
+        .poll_psk_watchdog(BootTime::from_millis(30_000))
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -340,7 +374,9 @@ async fn spike_s5_dns_nat46_hrw_wake_residency_relay_and_qos() {
 
     // DNS rejects outside .fabric.internal and returns coupled AAAA + A + SRV inside it.
     assert!(ctrl.resolve_internal_dns("example.com").is_err());
-    let dns = ctrl.resolve_internal_dns("api.prod.fabric.internal").unwrap();
+    let dns = ctrl
+        .resolve_internal_dns("api.prod.fabric.internal")
+        .unwrap();
     assert_eq!(dns.aaaa, vec![vip]);
     assert_eq!(dns.a, vec![cgnat_v4]);
     assert_eq!(dns.srv_targets.len(), 2);
@@ -358,7 +394,10 @@ async fn spike_s5_dns_nat46_hrw_wake_residency_relay_and_qos() {
     ctrl.set_cidr_route(Ipv4Addr::new(10, 200, 0, 0), 16, h1)
         .await
         .unwrap();
-    assert!(ctrl.set_cidr_route(Ipv4Addr::new(10, 0, 0, 0), 33, h1).await.is_err());
+    assert!(ctrl
+        .set_cidr_route(Ipv4Addr::new(10, 0, 0, 0), 33, h1)
+        .await
+        .is_err());
 
     // Blind relay residency_allow fail-closed check.
     ctrl.register_blind_relay(BlindRelayNode {

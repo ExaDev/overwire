@@ -23,14 +23,8 @@ pub struct PskSessionState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PskWatchdogAction {
-    RetryProposal {
-        peer_id: HostId,
-        psk_epoch: u64,
-    },
-    EmitPskResyncReq {
-        peer_id: HostId,
-        psk_epoch: u64,
-    },
+    RetryProposal { peer_id: HostId, psk_epoch: u64 },
+    EmitPskResyncReq { peer_id: HostId, psk_epoch: u64 },
 }
 
 /// Manages asymmetric (`node_id_A < node_id_B`) OOB `PSK_*` negotiation and watchdog recovery.
@@ -73,15 +67,18 @@ impl PskCoordinator {
             ));
         }
 
-        let entry = self.sessions.entry(proposal.peer_id).or_insert(PskSessionState {
-            peer_id: proposal.peer_id,
-            boot_nonce: proposal.boot_nonce,
-            current_epoch: 0,
-            pending_epoch: None,
-            active_demand: true,
-            last_retry_boot: now_boot,
-            waiting_since_boot: Some(now_boot),
-        });
+        let entry = self
+            .sessions
+            .entry(proposal.peer_id)
+            .or_insert(PskSessionState {
+                peer_id: proposal.peer_id,
+                boot_nonce: proposal.boot_nonce,
+                current_epoch: 0,
+                pending_epoch: None,
+                active_demand: true,
+                last_retry_boot: now_boot,
+                waiting_since_boot: Some(now_boot),
+            });
         entry.boot_nonce = proposal.boot_nonce;
         entry.pending_epoch = Some(proposal.psk_epoch);
         entry.active_demand = true;

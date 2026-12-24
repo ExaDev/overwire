@@ -4,8 +4,8 @@
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use overwire::linux_netlink::{
-    WgAllowedIp, WgDeviceGenlConfig, WgPeerGenlConfig, apply_wg_device_genetlink,
-    list_kernel_links, query_wg_device_genetlink, resolve_genl_family_id,
+    apply_wg_device_genetlink, list_kernel_links, query_wg_device_genetlink,
+    resolve_genl_family_id, WgAllowedIp, WgDeviceGenlConfig, WgPeerGenlConfig,
 };
 
 fn parse_hex32(s: &str) -> Result<[u8; 32], String> {
