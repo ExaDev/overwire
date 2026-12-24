@@ -23,6 +23,7 @@ pub mod vz_bridge;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use ed25519_dalek::VerifyingKey;
@@ -37,8 +38,8 @@ pub use ipam::{UlaIpam, WgUnderlayPeer, MIN_INNER_MTU, MIN_WG_MTU};
 pub use multipath::{MultipathRouter, DIRECT_LINK_RTT};
 pub use prober::{DirectLinkProbe, DirectLinkProber, PeerUnderlays, ProbeOutcome, ProbeSession};
 pub use psk::{
-    PskCoordinator, PskSessionState, PskWatchdogAction, PSK_RETRY_INTERVAL_MS,
-    PSK_WATCHDOG_TIMEOUT_MS,
+    PskCoordinator, PskWatchdogAction, HANDSHAKE_STALLED_MS, MAX_RESYNC_BACKOFF_MS,
+    PSK_RETRY_INTERVAL_MS, PSK_WATCHDOG_TIMEOUT_MS,
 };
 pub use tunnel::{
     IngressPacket, Ip6TnlExternalConfig, MptcpPathManager, MptcpSubflowPath, TunnelAdmitVerdict,
@@ -260,7 +261,35 @@ impl OverwireController {
         guard.psk.ack(oob_iface, peer_id, boot_nonce, psk_epoch)
     }
 
-    /// Poll the OOB `PSK_*` `CLOCK_BOOTTIME` watchdog (`5 s` retry, `15 s` `PSK_RESYNC_REQ`).
+    /// Tell the watchdog the `last_handshake` that WireGuard just reported for `peer_id`, `None` when there never was one. On Linux it comes from [`linux_netlink::query_wg_device_genetlink`].
+    pub fn observe_last_handshake(
+        &self,
+        peer_id: HostId,
+        last_handshake: Option<SystemTime>,
+    ) -> FabricResult<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
+        let now_boot = Self::current_boot_time(&guard);
+        guard
+            .psk
+            .observe_handshake(peer_id, last_handshake, SystemTime::now(), now_boot);
+        Ok(())
+    }
+
+    /// Tell the watchdog that a packet or an in-tunnel probe was sent to `peer_id`, as [`PskCoordinator::record_demand`] says.
+    pub fn record_tunnel_demand(&self, peer_id: HostId) -> FabricResult<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
+        let now_boot = Self::current_boot_time(&guard);
+        guard.psk.record_demand(peer_id, now_boot);
+        Ok(())
+    }
+
+    /// Poll the OOB `PSK_*` `CLOCK_BOOTTIME` watchdog (`5 s` retry, `PSK_RESYNC_REQ` after `15 s` of demand on a stalled `last_handshake`).
     pub fn poll_psk_watchdog(&self, now_boot: BootTime) -> FabricResult<Vec<PskWatchdogAction>> {
         let mut guard = self
             .inner

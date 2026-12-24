@@ -112,9 +112,11 @@ fn m9_netlink_wire_codec_and_wireguard_genl_roundtrip() {
     let snap = parse_wg_get_device_reply(&reply_body).unwrap();
     assert_eq!(snap.ifname, "wg-fab0");
     assert_eq!(snap.listen_port, 51820);
-    assert_eq!(snap.peer_public_keys, vec![pub_b]);
+    assert_eq!(snap.peers.len(), 1);
+    assert_eq!(snap.peers[0].public_key, pub_b);
+    assert_eq!(snap.peers[0].last_handshake, None);
     assert_eq!(
-        snap.peer_allowed_ips[0],
+        snap.peers[0].allowed_ips,
         vec![WgAllowedIp::host_ula_128(ula_b)]
     );
 }
@@ -387,6 +389,14 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
     )
     .await
     .unwrap();
+    // The other end has no key yet, so there cannot have been a handshake.
+    let query_before = run_net_cmd(Some(ns_a), wg_ctl, &["query", "wg-fab0"])
+        .await
+        .unwrap();
+    assert!(
+        query_before.contains(&format!("peer={pub_b_hex} last_handshake=None rx=0")),
+        "{query_before}"
+    );
     run_net_cmd(
         Some(ns_b),
         wg_ctl,
@@ -439,6 +449,15 @@ async fn gate_m9_live_linux_netns_wireguard_ip6tnl_tc_and_dns() {
         .await
         .unwrap();
     assert!(ping_out.contains("2 received") || ping_out.contains("0% packet loss"));
+
+    // The kernel now reports the handshake that the watchdog reads.
+    let query_after = run_net_cmd(Some(ns_a), wg_ctl, &["query", "wg-fab0"])
+        .await
+        .unwrap();
+    assert!(
+        query_after.contains(&format!("peer={pub_b_hex} last_handshake=Some(")),
+        "{query_after}"
+    );
 
     let tnl_info = run_net_cmd(Some(ns_a), "ip", &["-d", "link", "show", "ip6tnl-fab0"])
         .await
