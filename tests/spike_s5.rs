@@ -289,21 +289,35 @@ async fn spike_s5_oob_psk_rotation_and_clock_boottime_watchdog() {
         }]
     );
 
-    // At +15_000 ms without ack -> EmitPskResyncReq watchdog trigger!
+    // Traffic from 6_000 ms on that never gets a handshake -> EmitPskResyncReq 15_000 ms later.
+    ctrl_small.observe_last_handshake(h_large, None).unwrap();
+    for sent in [6_000, 13_000, 20_000] {
+        ctrl_small.set_boot_time_for_test(Some(BootTime::from_millis(sent)));
+        ctrl_small.record_tunnel_demand(h_large).unwrap();
+    }
     assert_eq!(
         ctrl_small
-            .poll_psk_watchdog(BootTime::from_millis(16_000))
+            .poll_psk_watchdog(BootTime::from_millis(21_000))
             .unwrap(),
-        vec![PskWatchdogAction::EmitPskResyncReq {
-            peer_id: h_large,
-            psk_epoch: 1,
-        }]
+        vec![
+            PskWatchdogAction::RetryProposal {
+                peer_id: h_large,
+                psk_epoch: 1,
+            },
+            PskWatchdogAction::EmitPskResyncReq {
+                peer_id: h_large,
+                psk_epoch: 1,
+            }
+        ]
     );
 
-    // OOB ack clears pending demand.
+    // OOB ack ends the retries, and a handshake the resyncs.
     ctrl_small.ack_psk(h_large, [0x5A; 16], 1).await.unwrap();
+    ctrl_small
+        .observe_last_handshake(h_large, Some(std::time::SystemTime::now()))
+        .unwrap();
     assert!(ctrl_small
-        .poll_psk_watchdog(BootTime::from_millis(30_000))
+        .poll_psk_watchdog(BootTime::from_millis(36_000))
         .unwrap()
         .is_empty());
 }

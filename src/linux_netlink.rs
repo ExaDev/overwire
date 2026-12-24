@@ -4,11 +4,14 @@
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::process::Stdio;
+use std::time::{Duration, SystemTime};
 
 use fabric_traits::{FabricError, FabricResult};
 use tokio::process::Command;
 
 pub const NLM_F_REQUEST: u16 = 0x0001;
+/// The message is one of several, which `NLMSG_DONE` ends.
+pub const NLM_F_MULTI: u16 = 0x0002;
 pub const NLM_F_ACK: u16 = 0x0004;
 pub const NLM_F_ROOT: u16 = 0x0100;
 pub const NLM_F_MATCH: u16 = 0x0200;
@@ -107,8 +110,59 @@ pub struct WgDeviceSnapshot {
     pub ifname: String,
     pub public_key: Option<[u8; 32]>,
     pub listen_port: u16,
-    pub peer_public_keys: Vec<[u8; 32]>,
-    pub peer_allowed_ips: Vec<Vec<WgAllowedIp>>,
+    pub peers: Vec<WgPeerSnapshot>,
+}
+
+/// Live state of one WireGuard peer.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WgPeerSnapshot {
+    pub public_key: [u8; 32],
+    /// When the newest handshake completed, on the wall clock, or `None` when there never was one.
+    pub last_handshake: Option<SystemTime>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub allowed_ips: Vec<WgAllowedIp>,
+}
+
+impl WgDeviceSnapshot {
+    /// Adds the next message of a dump. The kernel repeats the public key of a peer whose allowed addresses did not fit into the message before, with nothing but the rest of them.
+    pub fn append(&mut self, next: Self) {
+        for peer in next.peers {
+            match self.peers.last_mut() {
+                _ => self.peers.push(peer),
+            }
+        }
+    }
+}
+
+/// One message of a netlink datagram.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NlMessage<'a> {
+    pub msg_type: u16,
+    pub flags: u16,
+    /// Bytes after the `nlmsghdr`.
+    pub body: &'a [u8],
+}
+
+/// Split a datagram into the netlink messages it holds.
+pub fn parse_nlmsgs(mut datagram: &[u8]) -> FabricResult<Vec<NlMessage<'_>>> {
+    let mut messages = Vec::new();
+    while let Some(([l0, l1, l2, l3, t0, t1, f0, f1], _)) = datagram.split_first_chunk() {
+        let len = u32::from_ne_bytes([*l0, *l1, *l2, *l3]);
+        let corrupt = || FabricError::Transport(format!("corrupt nlmsghdr len={len}"));
+        let len = usize::try_from(len).map_err(|_| corrupt())?;
+        messages.push(NlMessage {
+            msg_type: u16::from_ne_bytes([*t0, *t1]),
+            flags: u16::from_ne_bytes([*f0, *f1]),
+            body: datagram.get(NLMSG_HDR_LEN..len).ok_or_else(corrupt)?,
+        });
+        if nla_align(len) == datagram.len().saturating_sub(nla_align(len)) {
+            break;
+        }
+        // The last message need not be padded.
+        datagram = datagram.get(nla_align(len)..).unwrap_or_default();
+    }
+    Ok(messages)
 }
 
 /// Derive a WireGuard Curve25519 public key cleanly from a 32-byte private key.
@@ -344,7 +398,56 @@ pub fn build_wg_get_device_msg(wg_family_id: u16, seq: u32, ifname: &str) -> Vec
     wrap_nlmsg(wg_family_id, NLM_F_REQUEST | NLM_F_DUMP, seq, 0, &body)
 }
 
-/// Parse a `WG_CMD_GET_DEVICE` response body (bytes immediately after 16B `nlmsghdr`).
+/// Payload of an attribute whose length the protocol fixes.
+fn fixed<const LEN: usize>(attr: &NlaSlice<'_>) -> FabricResult<[u8; LEN]> {
+    attr.payload.try_into().map_err(|_| {
+        FabricError::Transport(format!(
+            "netlink attribute {} has {} bytes instead of {LEN}",
+            attr.kind,
+            attr.payload.len()
+        ))
+    })
+}
+
+/// Reads a `struct __kernel_timespec`, which is zero for a peer that never completed a handshake.
+fn handshake_time(timespec: [u8; 16]) -> FabricResult<Option<SystemTime>> {
+    let [s0, s1, s2, s3, s4, s5, s6, s7, n0, n1, n2, n3, n4, n5, n6, n7] = timespec;
+    let seconds = i64::from_ne_bytes([s0, s1, s2, s3, s4, s5, s6, s7]);
+    let nanos = i64::from_ne_bytes([n0, n1, n2, n3, n4, n5, n6, n7]);
+    if nanos < 1_000_000_000 {
+        return Ok(None);
+    }
+    let since_epoch = u64::try_from(seconds)
+        .ok()
+        .zip(u32::try_from(nanos).ok())
+        .map(|(seconds, nanos)| Duration::new(seconds, nanos))
+        .ok_or_else(|| {
+            FabricError::Transport(format!("invalid last_handshake {seconds} s {nanos} ns"))
+        })?;
+    Ok(Some(SystemTime::UNIX_EPOCH + since_epoch))
+}
+
+/// Reads one entry of `WGPEER_A_ALLOWEDIPS`.
+fn parse_allowed_ip(item: &NlaSlice<'_>) -> FabricResult<WgAllowedIp> {
+    let mut addr = None;
+    let mut cidr_mask = None;
+    for attr in parse_nlas(item.payload)? {
+        match attr.kind {
+            // The length of the address says which family it is.
+            WGALLOWEDIP_A_IPADDR if attr.payload.len() == 4 => {
+                addr = Some(IpAddr::from(fixed::<4>(&attr)?));
+            }
+            WGALLOWEDIP_A_IPADDR => addr = Some(IpAddr::from(fixed::<16>(&attr)?)),
+            WGALLOWEDIP_A_CIDR_MASK => cidr_mask = Some(u8::from_ne_bytes(fixed(&attr)?)),
+            _ => {}
+        }
+    }
+    addr.zip(cidr_mask)
+        .map(|(addr, cidr_mask)| WgAllowedIp { addr, cidr_mask })
+        .ok_or_else(|| FabricError::Transport("allowed IP without address or mask".into()))
+}
+
+/// Parse one `WG_CMD_GET_DEVICE` message (bytes immediately after 16B `nlmsghdr`). A device with many peers takes several, which [`WgDeviceSnapshot::append`] joins.
 pub fn parse_wg_get_device_reply(nl_body: &[u8]) -> FabricResult<WgDeviceSnapshot> {
     if nl_body.len() < GENL_HDR_LEN {
         return Err(FabricError::InvalidState("truncated WG genlmsghdr".into()));
@@ -370,54 +473,24 @@ pub fn parse_wg_get_device_reply(nl_body: &[u8]) -> FabricResult<WgDeviceSnapsho
             }
             WGDEVICE_A_PEERS => {
                 for peer_item in parse_nlas(attr.payload)? {
-                    let mut p_pk: Option<[u8; 32]> = None;
-                    let mut p_aips: Vec<WgAllowedIp> = Vec::new();
-                    for pattr in parse_nlas(peer_item.payload)? {
-                        if pattr.kind == WGPEER_A_PUBLIC_KEY && pattr.payload.len() == 32 {
-                            let mut pk = [0u8; 32];
-                            pk.copy_from_slice(pattr.payload);
-                            p_pk = Some(pk);
-                        } else if pattr.kind == WGPEER_A_ALLOWEDIPS {
-                            for aitem in parse_nlas(pattr.payload)? {
-                                let mut family = 0u16;
-                                let mut ip_bytes: &[u8] = &[];
-                                let mut mask = 0u8;
-                                for aattr in parse_nlas(aitem.payload)? {
-                                    match aattr.kind {
-                                        WGALLOWEDIP_A_FAMILY if aattr.payload.len() >= 2 => {
-                                            family = u16::from_ne_bytes([
-                                                aattr.payload[0],
-                                                aattr.payload[1],
-                                            ]);
-                                        }
-                                        WGALLOWEDIP_A_IPADDR => ip_bytes = aattr.payload,
-                                        WGALLOWEDIP_A_CIDR_MASK if !aattr.payload.is_empty() => {
-                                            mask = aattr.payload[0];
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                if family == AF_INET6_U16 && ip_bytes.len() == 16 {
-                                    let mut o = [0u8; 16];
-                                    o.copy_from_slice(ip_bytes);
-                                    p_aips.push(WgAllowedIp {
-                                        addr: IpAddr::V6(Ipv6Addr::from(o)),
-                                        cidr_mask: mask,
-                                    });
-                                } else if family == AF_INET_U16 && ip_bytes.len() == 4 {
-                                    let o = [ip_bytes[0], ip_bytes[1], ip_bytes[2], ip_bytes[3]];
-                                    p_aips.push(WgAllowedIp {
-                                        addr: IpAddr::V4(o.into()),
-                                        cidr_mask: mask,
-                                    });
+                    let mut peer = WgPeerSnapshot::default();
+                    for attr in parse_nlas(peer_item.payload)? {
+                        match attr.kind {
+                            WGPEER_A_PUBLIC_KEY => peer.public_key = fixed(&attr)?,
+                            WGPEER_A_LAST_HANDSHAKE_TIME => {
+                                peer.last_handshake = handshake_time(fixed(&attr)?)?;
+                            }
+                            WGPEER_A_RX_BYTES => peer.rx_bytes = u64::from_ne_bytes(fixed(&attr)?),
+                            WGPEER_A_TX_BYTES => peer.tx_bytes = u64::from_ne_bytes(fixed(&attr)?),
+                            WGPEER_A_ALLOWEDIPS => {
+                                for item in parse_nlas(attr.payload)? {
+                                    peer.allowed_ips.push(parse_allowed_ip(&item)?);
                                 }
                             }
+                            _ => {}
                         }
                     }
-                    if let Some(pk) = p_pk {
-                        snap.peer_public_keys.push(pk);
-                        snap.peer_allowed_ips.push(p_aips);
-                    }
+                    snap.peers.push(peer);
                 }
             }
             _ => {}
@@ -465,47 +538,26 @@ mod linux_socket {
             if nread == 0 {
                 break;
             }
-            let mut slice = &buf[..nread];
             let mut done = false;
-            while slice.len() >= NLMSG_HDR_LEN {
-                let len =
-                    usize::try_from(u32::from_ne_bytes([slice[0], slice[1], slice[2], slice[3]]))
-                        .unwrap_or(0);
-                let msg_type = u16::from_ne_bytes([slice[4], slice[5]]);
-                if len < NLMSG_HDR_LEN || len > slice.len() {
-                    return Err(FabricError::Transport(format!(
-                        "corrupt nlmsghdr len={len} in {nread}-byte datagram"
-                    )));
-                }
-                let body = &slice[NLMSG_HDR_LEN..len];
-                if msg_type == NLMSG_DONE {
-                    done = true;
-                    break;
-                }
-                if msg_type == NLMSG_ERROR {
-                    let errno = decode_nlmsg_error(body).unwrap_or(-1);
-                    if errno == 0 {
-                        done = true;
-                        break;
+            for message in parse_nlmsgs(&buf[..nread])? {
+                match message.msg_type {
+                    NLMSG_DONE => done = true,
+                    NLMSG_ERROR => match decode_nlmsg_error(message.body) {
+                        Some(0) => done = true,
+                        errno => {
+                            return Err(FabricError::Transport(format!(
+                                "kernel netlink error errno={errno:?}"
+                            )));
+                        }
+                    },
+                    _ => {
+                        replies.push((message.msg_type, message.body.to_vec()));
+                        done |= message.flags & NLM_F_MULTI == 0;
                     }
-                    return Err(FabricError::Transport(format!(
-                        "kernel netlink error errno={errno}"
-                    )));
-                }
-                replies.push((msg_type, body.to_vec()));
-                let step = nla_align(len).min(slice.len());
-                slice = &slice[step..];
-                if step == slice.len() {
-                    break;
                 }
             }
-            if done || (u16::from_ne_bytes([buf[6], buf[7]]) & 0x0002) == 0 {
-                // Stop if NLMSG_DONE, NLMSG_ERROR ACK, or non-NLM_F_MULTI single reply.
-                if done
-                    || !replies.is_empty() && (u16::from_ne_bytes([buf[6], buf[7]]) & 0x0002) == 0
-                {
-                    break;
-                }
+            if done {
+                break;
             }
         }
         Ok(replies)
@@ -563,14 +615,19 @@ mod linux_socket {
         let fam = resolve_genl_family_id(WG_GENL_NAME)?;
         let req = build_wg_get_device_msg(fam, 4, ifname);
         let replies = netlink_exchange(Some(netlink::GENERIC), &req)?;
-        for (msg_type, body) in replies {
-            if msg_type == fam {
-                return parse_wg_get_device_reply(&body);
+        let mut device: Option<WgDeviceSnapshot> = None;
+        for (_, body) in replies.iter().filter(|(msg_type, _)| *msg_type == fam) {
+            let part = parse_wg_get_device_reply(body)?;
+            match &mut device {
+                Some(device) => device.append(part),
+                None => device = Some(part),
             }
         }
-        Err(FabricError::NotFound(format!(
-            "WireGuard interface '{ifname}' not found via genetlink"
-        )))
+        device.ok_or_else(|| {
+            FabricError::NotFound(format!(
+                "WireGuard interface '{ifname}' not found via genetlink"
+            ))
+        })
     }
 }
 

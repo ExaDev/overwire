@@ -73,9 +73,18 @@ fn main() {
                         "ifname={} port={} peers={} pub={}",
                         snap.ifname,
                         snap.listen_port,
-                        snap.peer_public_keys.len(),
+                        snap.peers.len(),
                         snap.public_key.map(|k| to_hex(&k)).unwrap_or_default()
                     );
+                    for peer in &snap.peers {
+                        println!(
+                            "peer={} last_handshake={:?} rx={} tx={}",
+                            to_hex(&peer.public_key),
+                            peer.last_handshake,
+                            peer.rx_bytes,
+                            peer.tx_bytes
+                        );
+                    }
                 }
                 Err(e) => {
                     eprintln!("{e}");
