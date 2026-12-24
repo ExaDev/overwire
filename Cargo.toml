@@ -23,7 +23,7 @@ loader = ["dep:aya", "overwire-common/user"]
 ebpf = ["loader"]
 
 [dependencies]
-# These two and `linkd-fabric` have to name the same fabric revision, because Cargo takes two revisions of one repository for two crates with different types. So linkd moves to a new revision first, and this file follows.
+# These two, `fabric-control` and `linkd-fabric` have to name the same fabric revision, because Cargo takes two revisions of one repository for two crates with different types. So linkd moves to a new revision first, and this file follows.
 fabric-schema = { git = "https://github.com/ExaDev/fabric.git", rev = "40e90da7d2a3db60086acb404dfcbee41755589e" }
 fabric-traits = { git = "https://github.com/ExaDev/fabric.git", rev = "40e90da7d2a3db60086acb404dfcbee41755589e" }
 linkd-fabric = { git = "https://github.com/Mearman/linkd.git", rev = "86f4215a87248f70dcca0cf25cbb2d4c878aea73" }
@@ -50,6 +50,7 @@ cargo_metadata = "0.23"
 rustix = { version = "1", features = ["thread"] }
 
 [dev-dependencies]
+fabric-control = { git = "https://github.com/ExaDev/fabric.git", rev = "40e90da7d2a3db60086acb404dfcbee41755589e" }
 link-core = { git = "https://github.com/Mearman/linkd.git", rev = "86f4215a87248f70dcca0cf25cbb2d4c878aea73" }
 tokio = { version = "1", features = ["test-util"] }
 
