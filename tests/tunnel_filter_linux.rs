@@ -162,10 +162,15 @@ impl Bench {
 
     /// Whether the virtual machine answers a packet from `source`.
     fn reaches_vm(&self, source: Ipv6Addr) -> TestResult<bool> {
+        Self::reaches(source, self.vm)
+    }
+
+    /// Whether the filtering host answers a packet that the peer sends from `source` to `destination`.
+    fn reaches(source: Ipv6Addr, destination: Ipv6Addr) -> TestResult<bool> {
         let output = Command::new("ip")
             .args(["netns", "exec", PEER_NS])
             .args(["ping", "-6", "-n", "-c", "1", "-W", "1", "-I"])
-            .args([source.to_string(), self.vm.to_string()])
+            .args([source.to_string(), destination.to_string()])
             .output()?;
         match output.status.code() {
             Some(0) => Ok(true),
@@ -187,6 +192,25 @@ impl Bench {
             ))?;
         }
         Ok(())
+    }
+
+    /// Connects the hosts by a tunnel inside IPv4 packets over `lan0`, and returns the address of each end.
+    fn create_ipv4_tunnel() -> TestResult<(Ipv6Addr, Ipv6Addr)> {
+        let [peer, local] = [1, 2].map(|end| Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, end));
+        for (namespace, v4, other_v4, v6) in [
+            (PEER_NS, "192.0.2.1", "192.0.2.2", peer),
+            (LOCAL_NS, "192.0.2.2", "192.0.2.1", local),
+        ] {
+            for command in [
+                format!("addr add {v4}/24 dev lan0"),
+                format!("link add six0 type sit local {v4} remote {other_v4}"),
+                "link set six0 up".to_owned(),
+                format!("addr add {v6}/64 dev six0 nodad"),
+            ] {
+                ip(&format!("-n {namespace} {command}"))?;
+            }
+        }
+        Ok((peer, local))
     }
 
     /// Makes the peer put a destination options header between the outer header and the inner packet.
@@ -238,6 +262,9 @@ async fn the_kernel_filters_what_a_tunnel_unpacks() -> TestResult {
         }
     }
 
+    let (six_peer, six_local) = Bench::create_ipv4_tunnel()?;
+    assert!(Bench::reaches(six_peer, six_local)?);
+
     let rules = bench.controller.admission_rules(0)?;
     let mut filter = in_local_namespace(|| {
         TunnelFilter::attach(OVERWIRE_EBPF_BYTES, "tnl0", rules).map_err(|e| e.to_string())
@@ -246,6 +273,7 @@ async fn the_kernel_filters_what_a_tunnel_unpacks() -> TestResult {
         !bench.reaches_vm(bench.owned)?,
         "over a link that is not wg-*"
     );
+    assert!(!Bench::reaches(six_peer, six_local)?, "inside IPv4");
     bench.send_over("wg-t0")?;
     assert!(bench.reaches_vm(bench.owned)?);
     assert!(!bench.reaches_vm(bench.stranger)?);
@@ -290,5 +318,6 @@ async fn the_kernel_filters_what_a_tunnel_unpacks() -> TestResult {
 
     drop(filter);
     assert!(bench.reaches_vm(bench.owned)?);
+    assert!(Bench::reaches(six_peer, six_local)?);
     Ok(())
 }
