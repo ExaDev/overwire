@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::slice::from_ref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -559,5 +560,64 @@ async fn a_session_that_ended_leaves_nothing() -> FabricResult<()> {
     );
     let other = send(&table, OTHER_SESSION, vec![]).await?;
     assert_eq!(members(&other), (vec![1], vec![1]));
+    Ok(())
+}
+
+/// The control plane, which may lose its quorum just before it is asked to end a reservation.
+struct LosesQuorum {
+    control: Arc<ControlQuorum>,
+    is_lost: AtomicBool,
+}
+
+#[async_trait]
+impl RouteTableSync for LosesQuorum {
+    async fn publish_bind(
+        &self,
+        entity_id: EntityId,
+        tuple: EndpointTuple,
+        port_zero: bool,
+    ) -> FabricResult<EndpointTuple> {
+        self.control.publish_bind(entity_id, tuple, port_zero).await
+    }
+
+    async fn set_listen_refcount(&self, state: ListenerState) -> FabricResult<()> {
+        self.control.set_listen_refcount(state).await
+    }
+
+    async fn query_endpoint(&self, entity_id: EntityId) -> FabricResult<Vec<ListenerState>> {
+        self.control.query_endpoint(entity_id).await
+    }
+
+    async fn invalidate_rejected(
+        &self,
+        entity_id: EntityId,
+        endpoint: EndpointTuple,
+    ) -> FabricResult<()> {
+        if self.is_lost.load(Ordering::Relaxed) {
+            return Err(FabricError::InvalidState("control quorum lost".into()));
+        }
+        self.control.invalidate_rejected(entity_id, endpoint).await
+    }
+}
+
+#[tokio::test]
+async fn a_reservation_stands_when_a_port_passed_over_cannot_be_given_back() -> FabricResult<()> {
+    let control = Arc::new(LosesQuorum {
+        control: control_plane(),
+        is_lost: AtomicBool::new(false),
+    });
+    let table = HostRouteTable::new(control.clone());
+    let first = table.publish_bind(entity(1), loopback(0), true).await?;
+    let taken = loopback(port_of(&first)? + 1);
+    send(&table, SESSION, vec![listener(2, &taken)]).await?;
+
+    control.is_lost.store(true, Ordering::Relaxed);
+    let second = table.publish_bind(entity(1), loopback(0), true).await?;
+    assert_eq!(endpoints(&table, 1).await?, [first, taken.clone(), second]);
+
+    // The next reservation, by whomever, gives the port back first.
+    control.is_lost.store(false, Ordering::Relaxed);
+    let own = table.publish_bind(entity(2), taken.clone(), false).await;
+    assert_eq!(own, Ok(taken));
     Ok(())
 }
