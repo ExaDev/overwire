@@ -20,6 +20,8 @@ type Sessions = BTreeMap<[u8; 16], ListenerReplica>;
 pub struct HostRouteTable {
     reservations: Arc<dyn RouteTableSync>,
     sessions: Arc<Mutex<Sessions>>,
+    /// Reservations to give back, of ports that a listener here has.
+    passed_over: Arc<Mutex<Vec<(EntityId, EndpointTuple)>>>,
 }
 
 impl fmt::Debug for HostRouteTable {
@@ -31,11 +33,12 @@ impl fmt::Debug for HostRouteTable {
 }
 
 impl HostRouteTable {
-    /// `reservations` is the table of the control plane, which gives each address to one entity by quorum.
+    /// `reservations` is the table of the control plane, which gives each address to one entity by quorum. Nothing else may send it the listeners, since [`RouteTableSync::query_endpoint`] adds the ones of this host to its answer.
     pub fn new(reservations: Arc<dyn RouteTableSync>) -> Self {
         Self {
             reservations,
             sessions: Arc::default(),
+            passed_over: Arc::default(),
         }
     }
 
@@ -45,10 +48,27 @@ impl HostRouteTable {
         Ok(())
     }
 
+    fn passed_over(&self) -> FabricResult<MutexGuard<'_, Vec<(EntityId, EndpointTuple)>>> {
+        self.passed_over.lock().map_err(|_| poisoned())
+    }
+
+    /// Gives back the reservations that were passed over. One that the control plane does not take back now stays for the next call.
+    async fn give_back(&self) -> FabricResult<()> {
+        let passed_over = std::mem::take(&mut *self.passed_over()?);
+        for (entity_id, endpoint) in passed_over {
+            let returned = self
+                .reservations
+                .invalidate_rejected(entity_id, endpoint.clone())
+                .await;
+            if returned.is_err() {
+                self.passed_over()?.push((entity_id, endpoint));
+            }
+        }
+        Ok(())
+    }
+
     fn sessions(&self) -> FabricResult<MutexGuard<'_, Sessions>> {
-        self.sessions
-            .lock()
-            .map_err(|_| FabricError::InvalidState("route table lock poisoned".into()))
+        self.sessions.lock().map_err(|_| poisoned())
     }
 
     /// Whether another entity shares a listener over the mesh that overlaps `endpoint`. The entity that reserves an address is the one expected to listen on it.
@@ -66,6 +86,10 @@ impl HostRouteTable {
     }
 }
 
+fn poisoned() -> FabricError {
+    FabricError::InvalidState("route table lock poisoned".into())
+}
+
 #[async_trait]
 impl RouteTableSync for HostRouteTable {
     async fn publish_bind(
@@ -74,8 +98,8 @@ impl RouteTableSync for HostRouteTable {
         tuple: EndpointTuple,
         port_zero: bool,
     ) -> FabricResult<EndpointTuple> {
-        // Reservations of ports that a listener here has. They stay until the end, so that the control plane gives another port each time.
-        let mut passed_over = Vec::new();
+        self.give_back().await?;
+        // A port that is passed over stays reserved until the end, so that the control plane gives another one each time.
         let reserved = loop {
             match self
                 .reservations
@@ -84,7 +108,7 @@ impl RouteTableSync for HostRouteTable {
             {
                 Ok(endpoint) if self.is_listened_on(entity_id, &endpoint)? => {
                     let was_chosen = endpoint != tuple;
-                    passed_over.push(endpoint);
+                    self.passed_over()?.push((entity_id, endpoint));
                     if !was_chosen {
                         break Err(FabricError::AddrInUse(format!(
                             "another entity listens on {tuple:?}"
@@ -94,11 +118,7 @@ impl RouteTableSync for HostRouteTable {
                 other => break other,
             }
         };
-        for endpoint in passed_over {
-            self.reservations
-                .invalidate_rejected(entity_id, endpoint)
-                .await?;
-        }
+        self.give_back().await?;
         reserved
     }
 
