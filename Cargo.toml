@@ -26,7 +26,7 @@ ebpf = ["loader"]
 # These two, `fabric-control` and `linkd-fabric` have to name the same fabric revision, because Cargo takes two revisions of one repository for two crates with different types. So linkd moves to a new revision first, and this file follows.
 fabric-schema = { git = "https://github.com/ExaDev/fabric.git", rev = "40e90da7d2a3db60086acb404dfcbee41755589e" }
 fabric-traits = { git = "https://github.com/ExaDev/fabric.git", rev = "40e90da7d2a3db60086acb404dfcbee41755589e" }
-linkd-fabric = { git = "https://github.com/Mearman/linkd.git", rev = "86f4215a87248f70dcca0cf25cbb2d4c878aea73" }
+linkd-fabric = { git = "https://github.com/Mearman/linkd.git", rev = "70ee0c93afaed90979f542fceb8ba5d18aa2bdf7" }
 async-trait = "0.1"
 blake3 = "1.5"
 curve25519-dalek = "4"
@@ -51,7 +51,7 @@ rustix = { version = "1", features = ["thread"] }
 
 [dev-dependencies]
 fabric-control = { git = "https://github.com/ExaDev/fabric.git", rev = "40e90da7d2a3db60086acb404dfcbee41755589e" }
-link-core = { git = "https://github.com/Mearman/linkd.git", rev = "86f4215a87248f70dcca0cf25cbb2d4c878aea73" }
+link-core = { git = "https://github.com/Mearman/linkd.git", rev = "70ee0c93afaed90979f542fceb8ba5d18aa2bdf7" }
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
