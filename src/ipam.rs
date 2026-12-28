@@ -15,6 +15,14 @@ pub const WG_INTERFACE_PREFIX: &str = "wg-";
 pub const MIN_WG_MTU: u16 = 1320;
 pub const MIN_INNER_MTU: u16 = 1280;
 
+/// The fabric whose addresses `ula` is one of: `fd<fabric_id>::/48` holds the underlays and the virtual machines of one fabric and of no other. `None` for an address that no fabric derives.
+pub(crate) fn fabric_of(ula: Ipv6Addr) -> Option<FabricId> {
+    let [0xfd, a, b, c, d, e, ..] = ula.octets() else {
+        return None;
+    };
+    Some(FabricId([a, b, c, d, e]))
+}
+
 /// Strict 1:1 WireGuard interface peer binding (`AllowedIPs = peer_underlay_ula/128`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WgUnderlayPeer {

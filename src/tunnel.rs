@@ -1,7 +1,7 @@
 //! `ip6tnl external` encapsulation policy, `bpf_skb_get_tunnel_key()` outer->inner
 //! admission (`VIP-Moved` hairpin & `PeeringGrant` anti-spoof), and `MPTCP_PM_TYPE_USERSPACE`.
 
-use crate::ipam::{UlaIpam, WG_INTERFACE_PREFIX};
+use crate::ipam::{fabric_of, UlaIpam, WG_INTERFACE_PREFIX};
 use crate::vip::VipMovedWindows;
 use ed25519_dalek::VerifyingKey;
 use fabric_schema::clock::BootTime;
@@ -46,6 +46,7 @@ pub enum TunnelAdmitVerdict {
     DirectSrcMatch,
     /// The departing host forwarded a packet for a `wg_vip` that moved to this host.
     HairpinVipMoved(HostId),
+    /// The packet comes from an address that this other fabric owns and a grant names.
     PeeringGrantAccepted(FabricId),
 }
 
@@ -65,6 +66,15 @@ struct InstalledGrant {
     grant: PeeringGrant,
     /// Hosts that signed the grant, the only ones that may send under it.
     signers: Vec<HostId>,
+    /// The one of its two fabrics that the granted address belongs to. The other may send to the address, and not from it.
+    owner: FabricId,
+}
+
+impl InstalledGrant {
+    /// Whether the host at `underlay_ula` is of the fabric that may send from the granted address.
+    fn admits(&self, underlay_ula: Ipv6Addr) -> bool {
+        fabric_of(underlay_ula) == Some(self.owner)
+    }
 }
 
 /// Evaluates `ip6tnl` outer->inner admission simulating `bpf_skb_get_tunnel_key()` + `VIP-Moved` + `PeeringGrant`.
@@ -89,7 +99,7 @@ impl TunnelPolicyTable {
     /// Admit and install a bilateral `COSE_Sign` `PeeringGrant`, enforcing `peering_hop = 0`
     /// and rejecting same-`fabric_id` spoofing attacks!
     ///
-    /// The caller has established that `required_signers` holds a host that speaks for each of the two fabrics. Fewer than two distinct hosts are refused.
+    /// The caller has established that `required_signers` holds a host that speaks for each of the two fabrics. Fewer than two distinct hosts are refused, and so is a grant for an address that belongs to neither fabric.
     pub fn install_peering_grant(
         &mut self,
         env: &CoseSignEnvelope,
@@ -121,6 +131,13 @@ impl TunnelPolicyTable {
                 ));
             }
         }
+        let owner = fabric_of(Ipv6Addr::from(grant.bilateral_wg_vip))
+            .filter(|owner| [grant.issuer_fabric_id, grant.peer_fabric_id].contains(owner))
+            .ok_or_else(|| {
+                FabricError::Denied(
+                    "the address of the PeeringGrant belongs to neither of its fabrics".into(),
+                )
+            })?;
         self.peering_grants
             .retain(|_, installed| now_ms < installed.grant.expires_at_ms);
         self.peering_grants.insert(
@@ -128,6 +145,7 @@ impl TunnelPolicyTable {
             InstalledGrant {
                 grant: grant.clone(),
                 signers: required_signers.to_vec(),
+                owner,
             },
         );
         Ok(grant)
@@ -137,7 +155,7 @@ impl TunnelPolicyTable {
     /// 1. Drop proto-41 arriving from non-`wg-*` interfaces.
     /// 2. Admit an inner source that the outer `underlay_ula` owns, or
     /// 3. an inner destination that moved here from the host of the outer `underlay_ula` while its `VIP-Moved` window is open, or
-    /// 4. an inner source named by a valid bilateral `PeeringGrant` that the host of the outer `underlay_ula` signed.
+    /// 4. an inner source named by a valid bilateral `PeeringGrant` that the host of the outer `underlay_ula` signed, when the address belongs to the fabric of that host.
     ///
     /// `now_ms` is the wall clock that a grant expires by, and `now_boot` the clock of the `VIP-Moved` windows.
     pub fn evaluate_ingress(
@@ -168,14 +186,13 @@ impl TunnelPolicyTable {
             if let Some(owner) = self.vip_moved.new_owner(inner_dst_wg_vip, sender, now_boot) {
                 return Ok(TunnelAdmitVerdict::HairpinVipMoved(owner));
             }
-            for InstalledGrant { grant, signers } in self.peering_grants.values() {
-                if now_ms < grant.expires_at_ms
-                    && grant.bilateral_wg_vip == inner_src_wg_vip.octets()
-                    && signers.contains(&sender)
+            for installed in self.peering_grants.values() {
+                if now_ms < installed.grant.expires_at_ms
+                    && installed.grant.bilateral_wg_vip == inner_src_wg_vip.octets()
+                    && installed.signers.contains(&sender)
+                    && installed.admits(outer_src_ula)
                 {
-                    return Ok(TunnelAdmitVerdict::PeeringGrantAccepted(
-                        grant.peer_fabric_id,
-                    ));
+                    return Ok(TunnelAdmitVerdict::PeeringGrantAccepted(installed.owner));
                 }
             }
         }
@@ -218,12 +235,15 @@ impl TunnelPolicyTable {
             .peering_grants
             .values()
             .filter(|installed| now_ms < installed.grant.expires_at_ms)
-            .flat_map(|InstalledGrant { grant, signers }| {
+            .flat_map(|installed| {
+                let grant = &installed.grant;
                 let left_ms = grant.expires_at_ms - now_ms;
                 let expiry = ends_at(now_boot.as_millis().saturating_add(left_ms));
-                signers
+                installed
+                    .signers
                     .iter()
                     .flat_map(|signer| ipam.ulas_of(*signer))
+                    .filter(move |ula| installed.admits(*ula))
                     .map(move |ula| (key(ula, grant.bilateral_wg_vip, INNER_SOURCE), expiry))
             });
         let mut rules = BTreeMap::new();
