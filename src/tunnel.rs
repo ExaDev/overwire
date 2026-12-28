@@ -16,6 +16,9 @@ pub use overwire_common::IPPROTO_IPV6 as IPPROTO_IPV6_ENCAP;
 
 const NANOS_PER_MILLI: u64 = 1_000_000;
 
+/// External AAD that every signature on a `PeeringGrant` covers. The control plane and the ledger check the same envelope with the same bytes, so one grant is enough for all of them.
+pub const PEERING_GRANT_AAD: &[u8] = b"fabric/control/peering-grant/v1";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ip6TnlExternalConfig {
     pub iface_name: String,
@@ -90,7 +93,7 @@ impl TunnelPolicyTable {
         required_signers: &[HostId],
         now_ms: u64,
     ) -> FabricResult<PeeringGrant> {
-        env.verify_ed25519_all(keys, required_signers, b"fabric-peering")
+        env.verify_ed25519_all(keys, required_signers, PEERING_GRANT_AAD)
             .map_err(|e| FabricError::Denied(format!("COSE_Sign PeeringGrant rejected: {e}")))?;
         let grant: PeeringGrant = minicbor::decode(&env.payload)
             .map_err(|e| FabricError::Denied(format!("decode PeeringGrant: {e}")))?;
