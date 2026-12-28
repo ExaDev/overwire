@@ -48,7 +48,7 @@ pub use psk::{
 pub use route_table::HostRouteTable;
 pub use tunnel::{
     IngressPacket, Ip6TnlExternalConfig, MptcpPathManager, MptcpSubflowPath, TunnelAdmitVerdict,
-    TunnelPolicyTable, IPPROTO_IPV6_ENCAP,
+    TunnelPolicyTable, IPPROTO_IPV6_ENCAP, PEERING_GRANT_AAD,
 };
 #[cfg(all(feature = "loader", target_os = "linux"))]
 pub use tunnel_filter::{TunnelFilter, TunnelFilterError};

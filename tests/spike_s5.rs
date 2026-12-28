@@ -17,7 +17,7 @@ use fabric_schema::identity::{
 use fabric_traits::{FabricError, PskProposal, QosClass, WgVipController};
 use overwire::{
     BlindRelayNode, IngressPacket, Ip6TnlExternalConfig, OverwireController, PskWatchdogAction,
-    TunnelAdmitVerdict, UlaIpam, IPPROTO_IPV6_ENCAP,
+    TunnelAdmitVerdict, UlaIpam, IPPROTO_IPV6_ENCAP, PEERING_GRANT_AAD,
 };
 
 fn host(byte: u8) -> HostId {
@@ -149,7 +149,7 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
             &[(h_a, &sk_a), (h_b, &sk_b)],
             Some("application/fabric-peering-grant+cbor"),
             payload,
-            b"fabric-peering",
+            PEERING_GRANT_AAD,
         )
         .unwrap()
     };

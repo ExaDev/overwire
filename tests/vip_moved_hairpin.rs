@@ -13,7 +13,8 @@ use fabric_schema::identity::{
 };
 use fabric_traits::{FabricError, FabricResult, WgVipController};
 use overwire::{
-    IngressPacket, OverwireController, TunnelAdmitVerdict, IPPROTO_IPV6_ENCAP, VIP_MOVED_WINDOW_MS,
+    IngressPacket, OverwireController, TunnelAdmitVerdict, IPPROTO_IPV6_ENCAP, PEERING_GRANT_AAD,
+    VIP_MOVED_WINDOW_MS,
 };
 use overwire_common::is_admitted;
 
@@ -262,7 +263,7 @@ async fn a_peering_grant_admits_only_the_hosts_that_signed_it() -> TestResult {
         &signers,
         Some("application/fabric-peering-grant+cbor"),
         minicbor::to_vec(&grant)?,
-        b"fabric-peering",
+        PEERING_GRANT_AAD,
     )?;
     bench
         .controller
