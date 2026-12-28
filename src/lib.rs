@@ -129,11 +129,35 @@ impl OverwireController {
         wg_mtu: u16,
         inner_mtu: u16,
     ) -> FabricResult<WgUnderlayPeer> {
+        let fabric_id = self
+            .inner
+            .lock()
+            .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?
+            .fabric_id;
+        self.bind_foreign_underlay_peer(
+            fabric_id,
+            host_id,
+            underlay_id,
+            wg_iface,
+            wg_mtu,
+            inner_mtu,
+        )
+    }
+
+    /// Bind a peer as [`Self::bind_underlay_peer`] does, for a host of the fabric `fabric_id`, which derives its underlay address from the id of that fabric. Such a host may only send from the addresses that a `PeeringGrant` names.
+    pub fn bind_foreign_underlay_peer(
+        &self,
+        fabric_id: FabricId,
+        host_id: HostId,
+        underlay_id: &str,
+        wg_iface: &str,
+        wg_mtu: u16,
+        inner_mtu: u16,
+    ) -> FabricResult<WgUnderlayPeer> {
         let mut guard = self
             .inner
             .lock()
             .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
-        let fabric_id = guard.fabric_id;
         guard
             .ipam
             .bind_underlay_peer(fabric_id, host_id, underlay_id, wg_iface, wg_mtu, inner_mtu)

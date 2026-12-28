@@ -142,7 +142,7 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
     keys.insert(h_a, sk_a.verifying_key());
     keys.insert(h_b, sk_b.verifying_key());
 
-    let peer_fab_vip: Ipv6Addr = "fd00:2::77".parse().unwrap();
+    let peer_fab_vip = ctrl.allocate_vip(fab_b, e_b);
     let sign_grant = |grant: &PeeringGrant| -> CoseSignEnvelope {
         let payload = minicbor::to_vec(grant).unwrap();
         CoseSignEnvelope::sign_ed25519_multi(
@@ -197,6 +197,9 @@ async fn spike_s5_ula_ipam_mtu_and_ip6tnl_admission() {
     };
     let valid_env = sign_grant(&valid_grant);
     ctrl.install_peering_grant(&valid_env, &keys, &[h_a, h_b], 1_000)
+        .unwrap();
+    let peer = ctrl
+        .bind_foreign_underlay_peer(fab_b, h_b, "lan0", "wg-lan0", 1420, 1280)
         .unwrap();
     assert_eq!(
         ctrl.evaluate_ingress(

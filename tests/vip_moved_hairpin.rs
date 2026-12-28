@@ -35,6 +35,8 @@ struct Bench {
     /// Address of a workload that no peer in these tests owns.
     client: Ipv6Addr,
     now: Cell<u64>,
+    /// The fabric of the peers, from whose id their underlay addresses are derived.
+    peers_of: Cell<FabricId>,
 }
 
 impl Bench {
@@ -70,17 +72,29 @@ impl Bench {
                 })
                 .await?;
         }
-        controller.associate_vip(Self::ula(&controller, DEPARTING), vm)?;
+        controller.associate_vip(controller.derive_ula_ip(FABRIC, DEPARTING, "lan0"), vm)?;
         Ok(Self {
             client: controller.allocate_vip(FABRIC, EntityId([8; 32])),
             now: Cell::new(MOVED_AT),
+            peers_of: Cell::new(FABRIC),
             controller,
             vm,
         })
     }
 
-    fn ula(controller: &OverwireController, host: HostId) -> Ipv6Addr {
-        controller.derive_ula_ip(FABRIC, host, "lan0")
+    fn ula(&self, host: HostId) -> Ipv6Addr {
+        self.controller
+            .derive_ula_ip(self.peers_of.get(), host, "lan0")
+    }
+
+    /// Makes `peers` hosts of the other fabric `fabric`.
+    fn join(&self, peers: &[HostId], fabric: FabricId) -> FabricResult<()> {
+        for host in peers {
+            self.controller
+                .bind_foreign_underlay_peer(fabric, *host, "lan0", "wg-lan0", 1420, 1280)?;
+        }
+        self.peers_of.set(fabric);
+        Ok(())
     }
 
     fn admit(
@@ -92,7 +106,7 @@ impl Bench {
         let packet = IngressPacket {
             ingress_iface: "wg-lan0",
             ip_proto: IPPROTO_IPV6_ENCAP,
-            outer_src_ula: Self::ula(&self.controller, outer),
+            outer_src_ula: self.ula(outer),
             inner_src_wg_vip: src,
             inner_dst_wg_vip: dst,
         };
@@ -115,7 +129,7 @@ impl Bench {
     ) -> FabricResult<bool> {
         let rules = self.controller.admission_rules(wall)?;
         Ok(is_admitted(
-            Self::ula(&self.controller, outer).octets(),
+            self.ula(outer).octets(),
             src.octets(),
             dst.octets(),
             self.now.get() * 1_000_000,
@@ -226,7 +240,7 @@ async fn a_late_or_unfounded_move_is_refused() -> TestResult {
 #[tokio::test]
 async fn one_host_may_own_many_addresses() -> TestResult {
     let bench = Bench::new().await?;
-    let ula = Bench::ula(&bench.controller, DEPARTING);
+    let ula = bench.ula(DEPARTING);
     bench.controller.associate_vip(ula, bench.client)?;
     for src in [bench.vm, bench.client] {
         assert_eq!(
@@ -249,13 +263,17 @@ async fn a_peering_grant_admits_only_the_hosts_that_signed_it() -> TestResult {
         .map(|(host, key)| (*host, key.verifying_key()))
         .collect();
     let peer_fabric = FabricId([2; 5]);
+    bench.join(&[THIRD, BYSTANDER], peer_fabric)?;
+    let service = bench
+        .controller
+        .allocate_vip(peer_fabric, EntityId([9; 32]));
     let grant = PeeringGrant {
         grant_id: [3; 16],
         peering_hop: 0,
         issuer_fabric_id: FABRIC,
         peer_fabric_id: peer_fabric,
         residency_allow: vec!["region".into()],
-        bilateral_wg_vip: bench.client.octets(),
+        bilateral_wg_vip: service.octets(),
         expires_at_ms: 100_000,
     };
     let signers = [(LOCAL, &keys[0].1), (THIRD, &keys[1].1)];
@@ -269,23 +287,23 @@ async fn a_peering_grant_admits_only_the_hosts_that_signed_it() -> TestResult {
         .controller
         .install_peering_grant(&envelope, &verifying, &[LOCAL, THIRD], 0)?;
     assert_eq!(
-        bench.admit(THIRD, bench.client, bench.vm)?,
+        bench.admit(THIRD, service, bench.vm)?,
         TunnelAdmitVerdict::PeeringGrantAccepted(peer_fabric)
     );
-    assert!(bench.admit(BYSTANDER, bench.client, bench.vm).is_err());
+    assert!(bench.admit(BYSTANDER, service, bench.vm).is_err());
 
     // The grant ends by the wall clock, and the kernel looks at the boot clock.
     let rules = bench.controller.admission_rules(40_000)?;
     let ends_at = (MOVED_AT + 60_000) * 1_000_000;
-    let ula = Bench::ula(&bench.controller, THIRD).octets();
+    let ula = bench.ula(THIRD).octets();
     for (now_ns, expected) in [(ends_at - 1, true), (ends_at, false)] {
-        let (src, dst) = (bench.client.octets(), bench.vm.octets());
+        let (src, dst) = (service.octets(), bench.vm.octets());
         assert_eq!(
             is_admitted(ula, src, dst, now_ns, |key| rules.get(key).copied()),
             expected
         );
     }
-    assert!(!bench.kernel_admits(100_000, THIRD, bench.client, bench.vm)?);
+    assert!(!bench.kernel_admits(100_000, THIRD, service, bench.vm)?);
     Ok(())
 }
 
@@ -294,7 +312,7 @@ async fn rules_made_during_a_window_end_with_it() -> TestResult {
     let bench = Bench::new().await?;
     bench.move_to(LOCAL, 2).await?;
     let rules = bench.controller.admission_rules(0)?;
-    let ula = Bench::ula(&bench.controller, DEPARTING).octets();
+    let ula = bench.ula(DEPARTING).octets();
     let ends_at = (MOVED_AT + VIP_MOVED_WINDOW_MS) * 1_000_000;
     for (now_ns, expected) in [(ends_at - 1, true), (ends_at, false)] {
         let (src, dst) = (bench.client.octets(), bench.vm.octets());
