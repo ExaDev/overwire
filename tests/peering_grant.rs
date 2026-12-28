@@ -7,7 +7,7 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use fabric_control::zero_trust::PeeringGrantRegistry;
 use fabric_schema::cose::{CoseSignEnvelope, PeeringGrant};
 use fabric_schema::identity::{FabricId, HostId};
-use fabric_traits::FabricResult;
+use fabric_traits::{FabricError, FabricResult};
 use overwire::{OverwireController, PEERING_GRANT_AAD};
 
 const HERE: FabricId = FabricId([1; 5]);
@@ -70,4 +70,24 @@ fn the_control_plane_and_the_tunnel_take_the_same_envelope() {
     let of_another_context = signed(&[&here, &there], b"fabric/another-context");
     assert!(install(&of_another_context, &[&here, &there]).is_err());
     assert!(register(&of_another_context).is_err());
+}
+
+#[test]
+fn a_grant_needs_a_signer_of_each_fabric() {
+    let (here, there) = (Signer::new(1), Signer::new(2));
+    let of_one = signed(&[&here], PEERING_GRANT_AAD);
+    let of_both = signed(&[&here, &there], PEERING_GRANT_AAD);
+    for (envelope, signers) in [
+        (&of_one, vec![&here]),
+        (&of_one, vec![&here, &here]),
+        (&of_one, vec![&here, &there]),
+        (&of_both, vec![&here]),
+    ] {
+        let refused = install(envelope, &signers);
+        assert!(
+            matches!(refused, Err(FabricError::Denied(_))),
+            "{refused:?}"
+        );
+    }
+    install(&of_both, &[&here, &there]).unwrap();
 }

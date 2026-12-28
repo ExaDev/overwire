@@ -9,12 +9,14 @@ use fabric_schema::cose::{CoseSignEnvelope, PeeringGrant};
 use fabric_schema::identity::{FabricId, HostId};
 use fabric_traits::{FabricError, FabricResult};
 use overwire_common::{AdmitKey, INNER_DESTINATION, INNER_SOURCE};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv6Addr;
 
 pub use overwire_common::IPPROTO_IPV6 as IPPROTO_IPV6_ENCAP;
 
 const NANOS_PER_MILLI: u64 = 1_000_000;
+/// A `PeeringGrant` is between two fabrics, and each has to have signed it.
+const SIDES_OF_A_GRANT: usize = 2;
 
 /// External AAD that every signature on a `PeeringGrant` covers. The control plane and the ledger check the same envelope with the same bytes, so one grant is enough for all of them.
 pub const PEERING_GRANT_AAD: &[u8] = b"fabric/control/peering-grant/v1";
@@ -86,6 +88,8 @@ impl TunnelPolicyTable {
 
     /// Admit and install a bilateral `COSE_Sign` `PeeringGrant`, enforcing `peering_hop = 0`
     /// and rejecting same-`fabric_id` spoofing attacks!
+    ///
+    /// The caller has established that `required_signers` holds a host that speaks for each of the two fabrics. Fewer than two distinct hosts are refused.
     pub fn install_peering_grant(
         &mut self,
         env: &CoseSignEnvelope,
@@ -93,6 +97,12 @@ impl TunnelPolicyTable {
         required_signers: &[HostId],
         now_ms: u64,
     ) -> FabricResult<PeeringGrant> {
+        let distinct: BTreeSet<_> = required_signers.iter().collect();
+        if distinct.len() < SIDES_OF_A_GRANT {
+            return Err(FabricError::Denied(
+                "a PeeringGrant needs a signer of each of its two fabrics".into(),
+            ));
+        }
         env.verify_ed25519_all(keys, required_signers, PEERING_GRANT_AAD)
             .map_err(|e| FabricError::Denied(format!("COSE_Sign PeeringGrant rejected: {e}")))?;
         let grant: PeeringGrant = minicbor::decode(&env.payload)
