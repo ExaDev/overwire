@@ -151,6 +151,11 @@ impl TunnelPolicyTable {
         Ok(grant)
     }
 
+    /// Withdraw the grant `grant_id` before it expires, so that no packet is admitted under it from then on. Returns whether it was installed.
+    pub fn remove_peering_grant(&mut self, grant_id: [u8; 16]) -> bool {
+        self.peering_grants.remove(&grant_id).is_some()
+    }
+
     /// Enforce `ip6tnl external` packet admission:
     /// 1. Drop proto-41 arriving from non-`wg-*` interfaces.
     /// 2. Admit an inner source that the outer `underlay_ula` owns, or
