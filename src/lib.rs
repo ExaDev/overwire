@@ -215,6 +215,15 @@ impl OverwireController {
             .install_peering_grant(env, keys, required_signers, now_ms)
     }
 
+    /// Withdraw a grant as [`TunnelPolicyTable::remove_peering_grant`] does.
+    pub fn remove_peering_grant(&self, grant_id: [u8; 16]) -> FabricResult<bool> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| FabricError::InvalidState("overwire lock poisoned".into()))?;
+        Ok(guard.tunnel.remove_peering_grant(grant_id))
+    }
+
     /// Evaluate `ip6tnl external` packet admission as [`TunnelPolicyTable::evaluate_ingress`] does, with `now_ms` as the wall clock that a `PeeringGrant` expires by.
     pub fn evaluate_ingress(
         &self,

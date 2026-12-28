@@ -156,3 +156,25 @@ fn a_grant_for_an_address_of_neither_fabric_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_withdrawn_grant_admits_nothing_before_it_expires() {
+    let (here, there) = (Signer::new(1), Signer::new(2));
+    let controller = OverwireController::new(HERE, here.host, "eth0");
+    controller
+        .bind_foreign_underlay_peer(THERE, there.host, "lan0", "wg-lan0", 1420, 1280)
+        .unwrap();
+    let envelope = signed_for(vip(THERE), &[&here, &there], PEERING_GRANT_AAD);
+    let keys = BTreeMap::from([here.party(), there.party()]);
+    let grant = controller
+        .install_peering_grant(&envelope, &keys, &[here.host, there.host], 0)
+        .unwrap();
+    let admits = || {
+        let rules = controller.admission_rules(0).unwrap();
+        rules.keys().any(|rule| rule.inner == vip(THERE).octets())
+    };
+    assert!(admits());
+    assert!(controller.remove_peering_grant(grant.grant_id).unwrap());
+    assert!(!admits());
+    assert!(!controller.remove_peering_grant(grant.grant_id).unwrap());
+}
