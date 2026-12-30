@@ -247,6 +247,12 @@ mod tests {
                 UnderlayTier::DirectLan,
             ),
             (
+                "tb2",
+                UnderlayMedium::Wifi,
+                [198, 51, 100, 8],
+                UnderlayTier::DirectLan,
+            ),
+            (
                 "tb1",
                 UnderlayMedium::Wan,
                 [192, 0, 2, 9],
@@ -290,6 +296,7 @@ mod tests {
                 Some(UnderlayTier::DirectLan),
             ),
             (UnderlayMedium::Lan, None),
+            (UnderlayMedium::Wifi, None),
             (UnderlayMedium::Wan, None),
         ] {
             let link_local = path("if0", Some(medium), [169, 254, 3, 4]);
